@@ -50,6 +50,31 @@ jobs:
         shell: pwsh
         working-directory: firmware
         run: ./sdk/Build.ps1 -FirmwareOnly -Toolchain "$env:FM1_TC"
+      - name: Print image sizes and biggest symbols
+        if: always()
+        shell: pwsh
+        run: |
+          $elf = (Get-ChildItem firmware/build -Recurse -Filter sdk.elf | Select-Object -First 1).FullName
+          $bin = "$env:FM1_TC\bin"
+          $tot = 0
+          foreach ($sec in 'text','data','ram0_data','cache_ram_data') {
+            & "$bin\llvm-objcopy.exe" -O binary -j ".$sec" $elf "$env:RUNNER_TEMP\$sec.bin"
+            $n = (Get-Item "$env:RUNNER_TEMP\$sec.bin").Length; "$sec $n"; $tot += $n
+          }
+          "IMAGE TOTAL $tot (limit 453921)"
+          "--- biggest symbols (hex size, type, name)"
+          & "$bin\llvm-nm.exe" --print-size --size-sort $elf | Select-Object -Last 40
+      - name: Collect build report
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force report | Out-Null
+          Get-ChildItem firmware/build -Recurse -Include sdk.map,firmware-report.json -ErrorAction SilentlyContinue | Copy-Item -Destination report
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-report
+          path: report
       - uses: actions/upload-artifact@v4
         with:
           name: CHOPBOX-OS-fwsc

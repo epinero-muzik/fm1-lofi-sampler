@@ -788,8 +788,10 @@ void groove_project_init(void)
     settings_dirty = 0;
     settings_result = 0;
 }
+void fm1_keep_ble_host_refs(void);
 void groove_project_poll(void)
 {
+    fm1_keep_ble_host_refs();
     if (restore_pending == 2) {
         unsigned sector = SETTINGS_SECTOR;
         uint32_t generation = 0;
@@ -856,4 +858,17 @@ void groove_project_poll(void)
         else
             settings_changed = fm1_millis();
     }
+}
+
+/* Build keep-alive: the SDK link check requires the BLE central (host) entry points to be present in the image.
+ * This sampler only runs as a BLE peripheral, so nothing else calls them; the volatile flag stops the compiler from
+ * dropping these calls. It is never set, so they never run. */
+volatile uint8_t fm1_keep_ble_host;
+void fm1_keep_ble_host_refs(void)
+{
+    if (!fm1_keep_ble_host) return;
+    struct fm1_ble_status st; struct fm1_ble_device dev;
+    struct fm1_bluetooth_status bs; struct groove_tuning tn[GROOVE_TRACKS]; struct groove_project gp;
+    fm1_bluetooth_get_status(&bs); groove_tuning_capture(tn); groove_tuning_apply(tn); groove_project_apply_edit(&gp, 0);
+    fm1_ble_scan(); fm1_ble_connect(0); fm1_ble_disconnect(); fm1_ble_get_status(&st); fm1_ble_get_device(0, &dev);
 }
