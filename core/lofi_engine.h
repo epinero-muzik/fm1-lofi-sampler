@@ -41,7 +41,7 @@ typedef struct {
     uint32_t start, end;                     /* frames; end 0 = to the end of the sample */
 } le_zone_t;
 le_zone_t *le_zone(unsigned slot);
-/* ---- chop (JJ OS style): one melodic zone cut into up to LE_CHOPS regions. Key i of the zone plays region i at the sample's own pitch (like a kit);
+/* ---- chop (EP OS style): one melodic zone cut into up to LE_CHOPS regions. Key i of the zone plays region i at the sample's own pitch (like a kit);
  * keys past the last region are silent. Saved with the zone settings. ---- */
 enum { LE_CHOPS = 16 };
 int  le_chop_lazy(unsigned slot, unsigned n);     /* n equal regions over the zone's start..end (the whole sample if untrimmed): returns the count, or < 0 (not melodic, no pack, too short) */
@@ -71,7 +71,7 @@ enum { LS_STOP, LS_COUNTIN, LS_PLAY, LS_REC, LS_FREE };   /* LS_FREE: free first
 enum { LS_PATTERNS = 8, LS_MAX_EVENTS = 160, LS_TICKS_BEAT = 96, LS_SONG_MAX = 32 };
 struct le_seq_status { uint8_t state, pattern, bars, quant, metro, countin, beats, freemode, armed; uint16_t bpm, events; uint32_t tick, loop_ticks;
                        uint8_t song_on, song_run, song_pos, song_len, song_left; };
-/* song mode (JJ OS style): a chain of (pattern, repeats). With song on, PLAY from stop runs the chain from step 1 and loops it; STOP or picking a pattern ends it.
+/* song mode (EP OS style): a chain of (pattern, repeats). With song on, PLAY from stop runs the chain from step 1 and loops it; STOP or picking a pattern ends it.
  * Edits are refused (-1) while the chain is running. */
 void le_song_set_on(unsigned on);
 int  le_song_append(unsigned pattern, unsigned repeats);

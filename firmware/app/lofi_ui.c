@@ -582,7 +582,7 @@ void groove_screen_init(void)
     for (unsigned key = 0; key < 41; ++key) fm1_led_set(key, 0);
     fm1_screen_init(); gfx_reset();
     gfx_fill(0, 0, FM1_SCREEN_WIDTH, FM1_SCREEN_HEIGHT, COL_BG);
-    draw_text(60, 100, 3, "LOFI", COL_ACC, COL_BG);
+    draw_text(57, 92, 3, "CHOPBOX", COL_ACC, COL_BG); draw_text(105, 122, 2, "OS", COL_FG, COL_BG);
 }
 
 void groove_screen_control(void)

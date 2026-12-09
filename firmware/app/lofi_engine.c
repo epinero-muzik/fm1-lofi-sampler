@@ -147,7 +147,7 @@ static FM1_AUDIO_CODE unsigned key_semis(unsigned i)             /* semitones ab
     for (unsigned a = 1; a < n; a++) { uint8_t v = r[a]; unsigned j = a; while (j && r[j - 1] > v) { r[j] = r[j - 1]; j--; } r[j] = v; }      /* sorted from F upwards */
     return 12 * (i / n) + r[i % n];
 }
-/* ---- chop (JJ OS style): one melodic zone is cut into regions; key i of the zone plays region i at the sample's own pitch, like a kit.
+/* ---- chop (EP OS style): one melodic zone is cut into regions; key i of the zone plays region i at the sample's own pitch, like a kit.
  * The control side edits the table, the audio side reads it when a note starts. Keys beyond the last region stay silent. ---- */
 /* pitch of an event in 1/48 octave x 256: the semitone offset of the key + the fine tune (cents) of the sample */
 static FM1_AUDIO_CODE int32_t ev_pitch(unsigned slot, unsigned note);
