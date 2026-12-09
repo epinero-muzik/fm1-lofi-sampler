@@ -63,7 +63,65 @@ jobs:
           }
           "IMAGE TOTAL $tot (limit 453921)"
           "--- biggest symbols (hex size, type, name)"
-          & "$bin\llvm-nm.exe" --print-size --size-sort $elf | Select-Object -Last 40
+          & "$bin\llvm-nm.exe" --print-size --size-sort $elf | Select-Object -Last 120
+      - name: Run in the FM-1 emulator and capture the screen
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $fw = (Resolve-Path firmware/build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc).Path
+          git clone --depth=1 https://github.com/joakimeriksson/fm1-emu "$env:RUNNER_TEMP\emu"
+          Push-Location "$env:RUNNER_TEMP\emu"
+          cargo build --release -p fm1-live 2>&1 | Select-Object -Last 3
+          New-Item -ItemType Directory -Force work | Out-Null
+          $py = @'
+          import sys, zlib, struct, base64
+          def ppm_to_png(path):
+              d = open(path,'rb').read()
+              parts = d.split(None, 4)
+              w, h = int(parts[1]), int(parts[2]); px = parts[4] if len(parts) > 4 else b''
+              px = d[len(d)-w*h*3:]
+              raw = b''.join(b'\x00' + px[y*w*3:(y+1)*w*3] for y in range(h))
+              def chunk(t, c): return struct.pack('>I', len(c)) + t + c + struct.pack('>I', zlib.crc32(t+c) & 0xffffffff)
+              return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b'')
+          png = ppm_to_png(sys.argv[1])
+          b = base64.b64encode(png).decode()
+          print('SHOT-BEGIN ' + sys.argv[2] + ' ' + str(len(b)))
+          for i in range(0, len(b), 200): print('SHOT ' + b[i:i+200])
+          print('SHOT-END')
+          '@
+          Set-Content -Path "$env:RUNNER_TEMP\p2p.py" -Value $py
+          foreach ($ms in 300, 1500, 5000) {
+            if (Test-Path work\panel.ppm) { Remove-Item work\panel.ppm }
+            .\target\release\fm1-live.exe --fwsc $fw --shot $ms 2>&1 | Select-Object -Last 5
+            if (Test-Path work\panel.ppm) { python "$env:RUNNER_TEMP\p2p.py" work\panel.ppm "t$ms" } else { "no panel at $ms ms" }
+          }
+          $env:FM1_BENCH_PCS = '1'
+          "=== bench with pc sampling"
+          $out = .\target\release\fm1-live.exe --fwsc $fw --bench 4000 2>&1
+          $out | Select-Object -Last 45
+          $elf = (Get-ChildItem "$env:GITHUB_WORKSPACE\firmware\build" -Recurse -Filter sdk.elf | Select-Object -First 1).FullName
+          & "$env:FM1_TC\bin\llvm-nm.exe" -n $elf | Out-File -Encoding ascii "$env:RUNNER_TEMP\syms.txt"
+          $pyr = @'
+          import re, sys, bisect
+          syms = []
+          for l in open(sys.argv[1]):
+              p = l.split()
+              if len(p) == 3 and p[1] in 'tTwWnN':
+                  syms.append((int(p[0], 16), p[2]))
+          syms.sort()
+          keys = [a for a, _ in syms]
+          for l in open(sys.argv[2], errors='ignore'):
+              m = re.findall(r'\b(?:0x)?([0-9a-f]{8})\b', l)
+              for h in m[:1]:
+                  a = int(h, 16)
+                  i = bisect.bisect_right(keys, a) - 1
+                  if i >= 0 and a - syms[i][0] < 0x10000: print('PC', h, syms[i][1], '+', a - syms[i][0], '|', l.strip()[:90])
+          '@
+          Set-Content "$env:RUNNER_TEMP\resolve.py" $pyr
+          $out | Out-File -Encoding ascii "$env:RUNNER_TEMP\bench.txt"
+          python "$env:RUNNER_TEMP\resolve.py" "$env:RUNNER_TEMP\syms.txt" "$env:RUNNER_TEMP\bench.txt" | Select-Object -First 40
+          Pop-Location
       - name: Collect build report
         if: always()
         shell: pwsh
