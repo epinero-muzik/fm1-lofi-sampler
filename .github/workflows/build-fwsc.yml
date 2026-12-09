@@ -50,6 +50,15 @@ jobs:
         shell: pwsh
         working-directory: firmware
         run: ./sdk/Build.ps1 -FirmwareOnly -Toolchain "$env:FM1_TC"
+      - name: Print image sizes and biggest symbols
+        if: always()
+        shell: pwsh
+        run: |
+          $elf = (Get-ChildItem firmware/build -Recurse -Filter sdk.elf | Select-Object -First 1).FullName
+          $bin = "$env:FM1_TC\bin"
+          & "$bin\llvm-size.exe" -A $elf | Select-Object -First 30
+          "--- biggest symbols (hex size, type, name)"
+          & "$bin\llvm-nm.exe" --print-size --size-sort -S $elf | Select-Object -Last 45
       - name: Collect build report
         if: always()
         shell: pwsh
