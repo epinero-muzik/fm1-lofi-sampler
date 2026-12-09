@@ -9,6 +9,7 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Download JieLi toolchain 2.5.3
@@ -16,18 +17,11 @@ jobs:
         run: |
           Invoke-WebRequest -Uri 'https://jl-update.oss-cn-shenzhen.aliyuncs.com/2.5.3.exe' -OutFile "$env:RUNNER_TEMP\jl.exe"
           Get-Item "$env:RUNNER_TEMP\jl.exe" | Format-List Name,Length
-      - name: Install toolchain (silent, NSIS style)
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          Start-Process -FilePath "$env:RUNNER_TEMP\jl.exe" -ArgumentList '/S','/D=C:\JL' -Wait
-          Get-ChildItem C:\JL -ErrorAction SilentlyContinue | Select-Object -First 20
-      - name: Fallback - unpack installer with 7-Zip
+      - name: Unpack installer with 7-Zip (no GUI install)
         shell: pwsh
         run: |
-          if (!(Test-Path C:\JL\pi32\bin\clang.exe)) {
-            & "C:\Program Files\7-Zip\7z.exe" x "$env:RUNNER_TEMP\jl.exe" -oC:\JL -y | Select-Object -Last 5
-          }
+          & "C:\Program Files\7-Zip\7z.exe" x "$env:RUNNER_TEMP\jl.exe" -oC:\JL -y | Select-Object -Last 8
+          Get-ChildItem C:\JL | Select-Object -First 30 -ExpandProperty Name
           $c = Get-ChildItem C:\JL -Recurse -Filter clang.exe -ErrorAction SilentlyContinue | Select-Object -First 3 -ExpandProperty FullName
           "clang.exe found at: $c"
           if (!$c) { throw 'Toolchain install failed: clang.exe not found' }
