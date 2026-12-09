@@ -143,6 +143,7 @@ static uint8_t flash_ready, reply_len, reply_port; static uint8_t reply_buf[LF_M
 static uint32_t upload_seen; static uint8_t upload_active;
 
 /* ---- state --------------------------------------------------------------------------------------------------------- */
+static const uint8_t empty_pack[LFP_HEADER_BYTES] = { 0x4c, 0x46, 0x50, 0x31, 1, 0, 0, 0, 'E', 'M', 'P', 'T', 'Y' };      /* LFP1, version 1, no slots */
 enum { PG_HOME, PG_FX, PG_SEL, PG_ENV, PG_LFO, PG_EDIT, PG_GLO, PG_SAVE, PG_ARP, PG_SEQ, PG_SONG, PG_REC, PG_COUNT };
 static const uint8_t page_btn[PG_COUNT] = {8, 2, 3, 4, 5, 6, 7, 9, 10, 11, 9, 9};      /* panel buttons: HOME FX SEL ENV LFO EDIT GLO SAVE ARP SEQ; SONG and REC IN share SAVE (once = SAVE, twice = SONG, three times = REC IN, four = HOME) */
 static const char *const page_name[PG_COUNT] = {"HOME", "FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "SAVE", "ARP", "SEQ", "SONG", "REC IN"};
@@ -591,7 +592,7 @@ static void draw_vis(void)
 {
     const lfp_info_t *in = le_info(); char b[32]; unsigned n; le_zone_t *z = le_zone((unsigned)az);
     if (!in && page != PG_GLO && page != PG_SEQ) {
-        draw_text(8, 60, 2, "NO PACK", COL_FG, COL_BG); draw_text(8, 90, 1, "OPEN THE LOFI APP ON YOUR PHONE", COL_DIM, COL_BG); draw_text(8, 104, 1, "AND SEND A SAMPLE PACK OVER", COL_DIM, COL_BG); draw_text(8, 118, 1, "BLUETOOTH", COL_DIM, COL_BG); return;
+        draw_text(8, 60, 2, "NO PACK", COL_FG, COL_BG); draw_text(8, 90, 1, "OPEN THE LOFI APP ON YOUR PHONE", COL_DIM, COL_BG); draw_text(8, 104, 1, "AND SEND A SAMPLE PACK OVER", COL_DIM, COL_BG); draw_text(8, 118, 1, "BLUETOOTH", COL_DIM, COL_BG); draw_text(8, 146, 1, "OR PRESS SAVE THREE TIMES", COL_ACC, COL_BG); draw_text(8, 160, 1, "TO RECORD FROM USB-C", COL_ACC, COL_BG); return;
     }
     switch (page) {
     case PG_HOME: draw_strip(in, 32); draw_zone_line(58); draw_wave(74, 70, 0); break;
@@ -827,6 +828,7 @@ void groove_screen_control(void)
     for (unsigned p = 0; p < PG_COUNT; ++p) if (p != PG_SONG && p != PG_REC && pressed >> page_btn[p] & 1U) {
         uint8_t np = (page == p && p != PG_HOME) ? PG_HOME : (uint8_t)p;
         if (p == PG_SAVE) np = page == PG_SAVE ? PG_SONG : page == PG_SONG ? PG_REC : page == PG_REC ? PG_HOME : PG_SAVE;     /* the SAVE button: SAVE, again = SONG, again = REC IN, again = HOME */
+        if (np == PG_REC && !le_info()) le_bind(empty_pack, LFP_HEADER_BYTES);      /* no pack yet: an empty one, so a take can be recorded without a phone */
         page = np; dirty |= 3; hdr_key_valid = 0; gfx_reset(); }
     if (pressed >> BTN_OCT_DOWN & 1U) { set_bank((int)bank - 1); dirty |= 3; wave_slot = -1; }
     if (pressed >> BTN_OCT_UP & 1U) { set_bank((int)bank + 1); dirty |= 3; wave_slot = -1; }
