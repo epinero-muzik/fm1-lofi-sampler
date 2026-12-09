@@ -18,7 +18,7 @@ static struct { int8_t slot; uint8_t n; uint32_t s[LE_CHOPS], e[LE_CHOPS]; } ch 
 #define CHOP_MIN_FRAMES 32
 static struct { volatile uint8_t on; uint8_t n; uint32_t m[LE_CHOPS], b1; } lz;     /* lazy chop marks, see le_chop_mark_*: while it runs the zone plays forward */
 /* live recording (USB-C audio in) state; the data of the REC zone lives in RAM (everything else in the flash pack), see le_rec_* */
-enum { REC_SB_MAX = 250, REC_RING = 4096, REC_PRE = 1600, REC_STEP = 180634 };      /* 250 superblocks = 10 s; ring 0.25 s; pre-roll 0.1 s; 44.1 kHz / 16 kHz in Q16 */
+enum { REC_SB_MAX = 160, REC_RING = 4096, REC_PRE = 1600, REC_STEP = 180634 };      /* 160 superblocks = 6.4 s; ring 0.25 s; pre-roll 0.1 s; 44.1 kHz / 16 kHz in Q16 */
 static uint8_t rec_data[REC_SB_MAX * LOFI_SUPER_BYTES];
 static struct {
     volatile uint8_t state; uint8_t cstate, have, full, style; int ps; int16_t thr; uint32_t p1, p2; int32_t y26;            /* state: what the audio side feeds (0 idle 1 armed 2 recording); ps: the REC zone's slot = the pack's slot count */
