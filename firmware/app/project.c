@@ -869,6 +869,6 @@ void fm1_keep_ble_host_refs(void)
     if (!fm1_keep_ble_host) return;
     struct fm1_ble_status st; struct fm1_ble_device dev;
     struct fm1_bluetooth_status bs; struct groove_tuning tn[GROOVE_TRACKS]; struct groove_project gp;
-    fm1_bluetooth_get_status(&bs);
+    fm1_bluetooth_get_status(&bs); groove_tuning_capture(tn); groove_tuning_apply(tn); groove_project_apply_edit(&gp, 0);
     fm1_ble_scan(); fm1_ble_connect(0); fm1_ble_disconnect(); fm1_ble_get_status(&st); fm1_ble_get_device(0, &dev);
 }
