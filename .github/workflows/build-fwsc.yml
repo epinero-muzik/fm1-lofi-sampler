@@ -124,6 +124,24 @@ jobs:
           $out | Out-File -Encoding ascii "$env:RUNNER_TEMP\bench.txt"
           python "$env:RUNNER_TEMP\resolve.py" "$env:RUNNER_TEMP\syms.txt" "$env:RUNNER_TEMP\bench.txt" | Select-Object -First 40
           Pop-Location
+      - name: Dump firmware and symbols into the log (for offline debugging)
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $elf = (Get-ChildItem firmware/build -Recurse -Filter sdk.elf | Select-Object -First 1).FullName
+          & "$env:FM1_TC\bin\llvm-nm.exe" -n --print-size $elf | Out-File -Encoding ascii "$env:RUNNER_TEMP\nm.txt"
+          $d = @'
+          import sys, gzip, base64
+          for tag, path in (('FWSC', sys.argv[1]), ('NM', sys.argv[2])):
+              raw = open(path, 'rb').read()
+              b = base64.b64encode(gzip.compress(raw, 9)).decode()
+              print('DUMP-BEGIN ' + tag + ' ' + str(len(raw)))
+              for i in range(0, len(b), 300): print('DUMP ' + tag + ' ' + b[i:i+300])
+              print('DUMP-END ' + tag)
+          '@
+          Set-Content "$env:RUNNER_TEMP\dump.py" $d
+          python "$env:RUNNER_TEMP\dump.py" firmware/build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc "$env:RUNNER_TEMP\nm.txt"
       - name: Collect build report
         if: always()
         shell: pwsh
