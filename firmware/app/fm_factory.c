@@ -30,8 +30,3 @@ FM1_DSP_CODE void groove_fm_factory(uint8_t p[156], unsigned program)
 {
     groove_fm_unpack(p,groove_fm_factory_raw(program));
 }
-
-/* CHOPBOX OS: the screen / key UI is compiled here so the SDK build script's -Oz applies to it (see lofi_ui.c). */
-#ifndef FM1_HOST_TEST
-#include "lofi_ui.inc"
-#endif
