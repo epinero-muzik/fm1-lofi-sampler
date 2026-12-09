@@ -41,7 +41,7 @@ jobs:
         shell: pwsh
         run: |
           Get-ChildItem C:\JL -ErrorAction SilentlyContinue | Select-Object -First 30 -ExpandProperty Name
-          $c = Get-ChildItem C:\JL -Recurse -Filter clang.exe -ErrorAction SilentlyContinue | Select-Object -First 3 -ExpandProperty FullName
+          $c = @(Get-ChildItem C:\JL -Recurse -Filter clang.exe -ErrorAction SilentlyContinue | Select-Object -First 3 -ExpandProperty FullName)
           "clang.exe found at: $c"
           if (!$c) { throw 'Toolchain install failed: clang.exe not found' }
           $dir = Split-Path -Parent (Split-Path -Parent $c[0])
