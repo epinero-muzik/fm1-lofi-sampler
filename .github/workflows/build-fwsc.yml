@@ -56,9 +56,14 @@ jobs:
         run: |
           $elf = (Get-ChildItem firmware/build -Recurse -Filter sdk.elf | Select-Object -First 1).FullName
           $bin = "$env:FM1_TC\bin"
-          $tot = 0; foreach ($f in Get-ChildItem firmware/build -Recurse -Include text.bin,data.bin,ram0_data.bin,cache_ram_data.bin) { "$($f.Name) $($f.Length)"; $tot += $f.Length }; "IMAGE TOTAL $tot (limit 453921)"
+          $tot = 0
+          foreach ($sec in 'text','data','ram0_data','cache_ram_data') {
+            & "$bin\llvm-objcopy.exe" -O binary -j ".$sec" $elf "$env:RUNNER_TEMP\$sec.bin"
+            $n = (Get-Item "$env:RUNNER_TEMP\$sec.bin").Length; "$sec $n"; $tot += $n
+          }
+          "IMAGE TOTAL $tot (limit 453921)"
           "--- biggest symbols (hex size, type, name)"
-          & "$bin\llvm-nm.exe" --print-size --size-sort -S $elf | Select-Object -Last 45
+          & "$bin\llvm-nm.exe" --print-size --size-sort $elf | Select-Object -Last 40
       - name: Collect build report
         if: always()
         shell: pwsh
