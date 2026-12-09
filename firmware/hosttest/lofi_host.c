@@ -46,6 +46,7 @@ static int sender_link(void *c, const uint8_t *msg, size_t n, uint8_t *reply, si
 static void press_btn(unsigned b) { ctl.buttons = 1u << b; tick(1); ctl.buttons = 0; tick(2); }
 static void turn(unsigned enc, int d) { ctl.encoders[enc] = (int16_t)d; tick(1); }
 static int led_buttons_on(void) { int n = 0; for (int i = 2; i <= 11; i++) n += led[i]; return n; }
+static void shot_now(const char *name) { char p[64]; snprintf(p, sizeof p, "shot_%s.ppm", name); ppm(p); }
 static void shot(const char *name) { tick(60); char p[64]; snprintf(p, sizeof p, "shot_%s.ppm", name); ppm(p); }
 int main(int argc, char **argv) {
     FILE *f = fopen(argv[1], "rb"); fseek(f, 0, SEEK_END); long bytes = ftell(f); fseek(f, 0, SEEK_SET); uint8_t *img = malloc(bytes); if (fread(img, 1, bytes, f) != (size_t)bytes) return 2; fclose(f);
@@ -121,14 +122,25 @@ int main(int argc, char **argv) {
         struct le_seq_event e[4] = {{100, 60, 100, 1}, {150, 60, 0, 0}, {120, 60, 100, 1}, {170, 60, 0, 0}};
         CHECK(seq_note_len(e, 4, 0, 384) == 50 && seq_note_len(e, 4, 2, 384) == 50, "overlapping passes of one key: both notes 50 ticks (got %u %u)", seq_note_len(e, 4, 0, 384), seq_note_len(e, 4, 2, 384)); }
       press_btn(12); tick(3); turn(5, 1); le_seq_set_bpm(120); le_seq_set_bars(2); }
-    { /* EP OS chop: EDIT page SELECT cuts the melodic zone, keys pick a region, K1..K3 move it; SAVE button twice = SONG page */
+    { /* EP OS chop: EDIT page. SELECT = OFF / 4 / 8 / 16 EVEN / HITS / LAZY; keys 1..16 are the regions; K1 start, K2 end, K3 zoom, K4 vertical gain */
       le_seq_stop(); tick(3); press_btn(8); press_btn(1); tick(3); press_btn(6); CHECK(page == PG_EDIT && az == 9, "chop test starts on EDIT of the melodic zone (page %d, az %d)", page, az);
-      turn(0, 1); tick(3); CHECK(le_chop_slot() == 9 && le_chop_count() == 4, "EDIT: SELECT right cuts 4 equal regions (slot %d, %u)", le_chop_slot(), le_chop_count());
-      turn(0, 1); tick(3); CHECK(le_chop_count() == 8, "SELECT right again: 8 regions (%u)", le_chop_count()); turn(0, -1); tick(3); CHECK(le_chop_count() == 4, "SELECT left: back to 4");
-      ctl.keys = 1u << 2; tick(3); ctl.keys = 0; tick(3); CHECK(chop_idx() == 2, "key 3 selects region 3 (%u)", chop_idx());
-      { uint32_t s0, e0, s1, e1; le_chop_get(2, &s0, &e0); turn(3, 5); turn(4, -3); tick(3); le_chop_get(2, &s1, &e1); CHECK(s1 > s0 && e1 < e0, "K2 moves the start of region 3 right, K3 pulls its end left (%u..%u -> %u..%u)", s0, e0, s1, e1); }
-      shot("chop"); turn(5, 1); { uint32_t s0, e0, s1, e1; le_chop_get(2, &s0, &e0); turn(3, 1); le_chop_get(2, &s1, &e1); CHECK(chop_fine && s1 - s0 < (e0 - s0) / 100, "K4 = FINE: one detent moves the start by %u frames", s1 - s0); } turn(5, -1);
-      turn(2, 1); tick(2); CHECK(chop_idx() == 3, "K1 selects the next region"); turn(0, -1); tick(3); CHECK(le_chop_count() == 0 && le_chop_slot() < 0, "SELECT left to the end: chop off");
+      turn(0, 1); tick(3); CHECK(le_chop_slot() == 9 && le_chop_count() == 4 && chop_mode == 1, "EDIT: SELECT right = 4 EVEN (slot %d, %u regions)", le_chop_slot(), le_chop_count());
+      turn(0, 1); tick(3); CHECK(le_chop_count() == 8, "SELECT right again: 8 EVEN (%u)", le_chop_count()); turn(0, 1); tick(3); CHECK(le_chop_count() == 16 && chop_mode == 3, "and 16 EVEN: one region for each of the 16 keys (%u)", le_chop_count());
+      { int lit = 0; for (int k = 0; k < 27; k++) lit += led[14 + k]; tick(4); lit = 0; for (int k = 0; k < 27; k++) lit += led[14 + k]; CHECK(lit == 16, "16 key LEDs lit like a 4x4 pad bank (%d)", lit); }
+      turn(0, -1); turn(0, -1); tick(3); CHECK(le_chop_count() == 4, "SELECT left twice: back to 4");
+      ctl.keys = 1u << 2; tick(3); ctl.keys = 0; tick(3); { uint32_t cs; le_chop_get(2, &cs, 0); CHECK(chop_idx() == 2 && chop_focus == cs, "key 3 selects region 3 and the view follows its start (%u)", chop_idx()); }
+      { uint32_t s0, e0, s1, e1; le_chop_get(2, &s0, &e0); turn(2, 5); turn(3, -3); tick(3); le_chop_get(2, &s1, &e1); CHECK(s1 > s0 && e1 < e0, "K1 moves the start of region 3 later, K2 pulls its end earlier (%u..%u -> %u..%u)", s0, e0, s1, e1); }
+      { uint32_t s0, e0, s1, e1; le_chop_get(2, &s0, &e0); turn(2, 1); le_chop_get(2, &s1, &e1); uint32_t coarse = s1 - s0; for (int z = 0; z < 4; z++) turn(4, 1); tick(3); CHECK(chop_zoom == 4, "K3 zooms in (zoom %u = %ux)", chop_zoom, 1u << chop_zoom);
+        le_chop_get(2, &s0, &e0); turn(2, 1); le_chop_get(2, &s1, &e1); CHECK(s1 - s0 > 0 && s1 - s0 < coarse / 8, "zoomed in: one detent moves the start by %u frames (was %u)", s1 - s0, coarse); }
+      turn(5, 1); turn(5, 1); tick(3); CHECK(chop_gain == 2, "K4 expands the wave vertically (%ux)", 1u << chop_gain); shot("chop"); for (int z = 0; z < 4; z++) turn(4, -1); turn(5, -1); turn(5, -1);
+      turn(0, 1); turn(0, 1); turn(0, 1); tick(3); CHECK(chop_mode == 4 && le_chop_count() >= 1 && le_chop_count() <= 16, "SELECT: HITS = transient detection found %u regions", le_chop_count()); shot("chop_hits");
+      printf("  (wave ready %d, sb %u, slot %d az %d)\n", wave_ready, wave_sb, wave_slot, az);
+      turn(0, 1); tick(1); CHECK(le_chop_marking() && chop_mode == 5, "SELECT: LAZY starts the zone playing and arms the marks");
+      ctl.keys = 1u << 0; tick(1); ctl.keys = 0; tick(1); ctl.keys = 1u << 5; tick(1); ctl.keys = 0; tick(7); shot_now("chop_lazy");
+      CHECK(le_chop_mark_count() == 2 && le_chop_marking(), "two keys marked two chop starts at the playhead (%u marks)", le_chop_mark_count());
+      turn(0, 1); tick(3); CHECK(!le_chop_marking() && le_chop_count() == 2, "SELECT ends the take: %u regions from the marks", le_chop_count());
+      { uint32_t s0, e0, s1, e1; le_chop_get(0, &s0, &e0); le_chop_get(1, &s1, &e1); CHECK(e0 == s1 && s1 > s0, "the first region ends where the second starts (%u..%u, %u..%u)", s0, e0, s1, e1); }
+      for (int z = 0; z < 5; z++) turn(0, -1); tick(3); CHECK(le_chop_count() == 0 && le_chop_slot() < 0, "SELECT back to the start: chop off");
       press_btn(9); press_btn(9); CHECK(page == PG_SONG, "SAVE button twice = SONG page (page %d)", page);
       { le_song_clear(); le_song_set_on(0); turn(0, 1); CHECK(le_song_len() == 1, "SONG: SELECT right adds a step (%u)", le_song_len());
         ctl.keys = 1u << 1; tick(2); ctl.keys = 0; tick(2); ctl.keys = 1u << 1; tick(2); ctl.keys = 0; tick(2); ctl.keys = 1u << 0; tick(2); ctl.keys = 0; tick(2);

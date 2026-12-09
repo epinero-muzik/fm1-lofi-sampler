@@ -165,7 +165,9 @@ static int first_in_bank(void) { for (unsigned k = 0; k < nz(); ++k) if (in_bank
 static void step_az(int dir) { int n = (int)nz(), i = az; for (int t = 0; t < n; ++t) { i += dir; if (i < 0 || i >= n) return; if (in_bank(i)) { az = i; return; } } }
 static void set_bank(int b) { unsigned nb = nbanks(); if (b < 0) b = 0; if (b >= (int)nb) b = (int)nb - 1; if ((int)bank != b) { bank = (uint8_t)b; int f = first_in_bank(); if (f >= 0) az = f; } }
 static int bump(int v, int d, int lo, int hi) { v += d; return v < lo ? lo : v > hi ? hi : v; }
-static uint8_t chop_sel, chop_fine, song_sel;                  /* EP OS: the region the EDIT knobs move, coarse / fine, the chain step on the SONG page */
+static uint8_t chop_sel, chop_mode, chop_zoom, chop_gain, song_sel;       /* EP OS chop: selected region; 0 chop (loaded) 1-3 EVEN 4/8/16 4 HITS 5 LAZY; zoom 1x..256x; vertical gain 1x..16x */
+static uint32_t chop_focus, lazy_t0, lazy_mk[LE_CHOPS]; static unsigned lazy_n; static int lazy_ph = -1;   /* the frame the zoomed view is centred on; lazy chop: start time, marks so far, the sweep column */
+static void lazy_finish(unsigned n, uint32_t now);
 static int chop_on(void) { return le_chop_slot() == az && le_chop_count() > 0; }
 static unsigned chop_idx(void) { unsigned c = le_chop_count(); return c && chop_sel >= c ? c - 1 : chop_sel; }
 static void say(const char *t, uint32_t now) { msg_text = t; msg_until = now + 1800U; dirty |= 2; }
@@ -204,6 +206,26 @@ static int bind_pack(void)
 }
 
 /* ---- waveform of the active zone, analysed a few superblocks per tick ---- */
+enum { SB_MAX = 2048, EDIT_WY = 46, EDIT_WH = 98 };
+static int8_t sbmin[SB_MAX], sbmax[SB_MAX], vmin[220], vmax[220]; static uint32_t v_vs, v_vl; static int v_slot = -1; static uint8_t v_rdy;   /* per-superblock peaks of the zone; the zoomed view's columns */
+static uint32_t view_len(uint32_t F)        /* frames shown on the EDIT wave: the sample / 2^zoom, never fewer than one frame a pixel; the whole sample while a lazy take runs */
+{ uint32_t vl = le_chop_marking() ? F : F >> chop_zoom; if (vl < 220) vl = 220; return vl > F ? F : vl; }
+static uint32_t view_start(uint32_t F, uint32_t vl) { int64_t v = (int64_t)chop_focus - (int64_t)(vl / 2); if (v > (int64_t)F - (int64_t)vl) v = (int64_t)F - (int64_t)vl; return v < 0 ? 0 : (uint32_t)v; }
+static void view_compute(const lfp_slot_t *s, uint32_t vs, uint32_t vl)
+{
+    if (v_slot == az && v_vs == vs && v_vl == vl && v_rdy == wave_ready) return;
+    v_slot = az; v_vs = vs; v_vl = vl; v_rdy = wave_ready; memset(vmin, 0, sizeof vmin); memset(vmax, 0, sizeof vmax);
+    if (vl / 220 >= LOFI_SUPER) {                                       /* a column spans whole superblocks: their peaks are enough */
+        for (unsigned c = 0; c < 220; ++c) { uint32_t f0 = vs + (uint32_t)((uint64_t)c * vl / 220), f1 = vs + (uint32_t)((uint64_t)(c + 1) * vl / 220); if (f1 <= f0) f1 = f0 + 1;
+            for (uint32_t sb = f0 / LOFI_SUPER; sb <= (f1 - 1) / LOFI_SUPER && sb < SB_MAX; ++sb) { if (sbmin[sb] < vmin[c]) vmin[c] = sbmin[sb]; if (sbmax[sb] > vmax[c]) vmax[c] = sbmax[sb]; } }
+        return; }
+    const uint8_t *pk = le_pack(); if (!pk) return;
+    for (uint32_t sb = vs / LOFI_SUPER; sb * LOFI_SUPER < vs + vl && sb * LOFI_SUPER < s->frames; ++sb) {      /* a few superblocks only: decode them */
+        int16_t pcm[LOFI_SUPER]; lofi_decode_super(pk + s->offset + sb * LOFI_SUPER_BYTES, pcm);
+        for (unsigned i = 0; i < LOFI_SUPER; ++i) { uint32_t f = sb * LOFI_SUPER + i; if (f < vs) continue; if (f >= vs + vl || f >= s->frames) break;
+            unsigned c = (unsigned)((uint64_t)(f - vs) * 220 / vl); int v = pcm[i] / 256; if (v < vmin[c]) vmin[c] = (int8_t)v; if (v > vmax[c]) vmax[c] = (int8_t)v; }
+    }
+}
 static void wave_start(int slot) { wave_slot = slot; wave_sb = 0; wave_ready = 0; memset(wmin, 0, sizeof wmin); memset(wmax, 0, sizeof wmax); }
 static void wave_step(void)
 {
@@ -213,12 +235,13 @@ static void wave_step(void)
     if (wave_ready) return;
     const lfp_slot_t *s = &in->slot[wave_slot]; unsigned nsb = (s->frames + LOFI_SUPER - 1) / LOFI_SUPER;
     for (unsigned n = 0; n < 2 && wave_sb < nsb; n++, wave_sb++) {
-        int16_t pcm[LOFI_SUPER]; lofi_decode_super(pk + s->offset + wave_sb * LOFI_SUPER_BYTES, pcm);
+        int16_t pcm[LOFI_SUPER]; lofi_decode_super(pk + s->offset + wave_sb * LOFI_SUPER_BYTES, pcm); int smn = 0, smx = 0;
         for (unsigned i = 0; i < LOFI_SUPER; i++) {
             uint32_t fi = wave_sb * LOFI_SUPER + i; if (fi >= s->frames) break;
             unsigned col = (unsigned)((uint64_t)fi * 220 / s->frames); int v = pcm[i] / 256;
-            if (v < wmin[col]) wmin[col] = (int8_t)v; if (v > wmax[col]) wmax[col] = (int8_t)v;
+            if (v < wmin[col]) wmin[col] = (int8_t)v; if (v > wmax[col]) wmax[col] = (int8_t)v; if (v < smn) smn = v; if (v > smx) smx = v;
         }
+        if (wave_sb < SB_MAX) { sbmin[wave_sb] = (int8_t)smn; sbmax[wave_sb] = (int8_t)smx; }
     }
     if (wave_sb >= nsb) { wave_ready = 1; dirty |= 2; }
 }
@@ -277,8 +300,11 @@ static void page_tiles(unsigned pg, tile_t t[4])
         n = (unsigned)fmt_int(b, (int)(tn / 10)); b[n++] = '.'; b[n++] = (char)('0' + tn % 10); n = put(b, n, "HZ"); tile(&t[0], "RATE", b, z->lfo_rate * 100 / 127); tile_int(&t[1], "DEPTH", z->lfo_depth, 0, 127);
         tile(&t[2], "SHAPE", shape[z->lfo_shape & 3], -1); tile(&t[3], "TARGET", target[z->lfo_target % 3], -1); break; }
     case PG_EDIT: { uint32_t F = sl ? sl->frames : 1, e = z->end ? z->end : F; char u[12];
-        if (chop_on()) { uint32_t cs = 0, ce = F; unsigned ci = chop_idx(); le_chop_get(ci, &cs, &ce); n = (unsigned)fmt_int(b, (int)ci + 1); b[n++] = '/'; n += (unsigned)fmt_int(b + n, (int)le_chop_count()); b[n] = 0; tile(&t[0], "REGION", b, (int)(ci * 100 / (le_chop_count() > 1 ? le_chop_count() - 1 : 1)));
-            fmt_ms(u, (unsigned)((uint64_t)cs * 1000 / LE_SRC_RATE)); tile(&t[1], "START", u, (int)((uint64_t)cs * 100 / F)); fmt_ms(u, (unsigned)((uint64_t)ce * 1000 / LE_SRC_RATE)); tile(&t[2], "END", u, (int)((uint64_t)ce * 100 / F)); tile(&t[3], "STEP", chop_fine ? "FINE" : "COARSE", -1); break; }
+        if (chop_on()) { uint32_t cs = 0, ce = F; le_chop_get(chop_idx(), &cs, &ce);
+            if (le_chop_marking()) { int32_t pp = le_chop_pos(); tile_int(&t[0], "MARKS", (int)le_chop_mark_count(), 0, LE_CHOPS); fmt_ms(u, pp >= 0 ? (unsigned)((uint64_t)pp * 1000 / LE_SRC_RATE) : 0); tile(&t[1], "TIME", u, pp >= 0 ? (int)((uint64_t)pp * 100 / F) : 0); tile(&t[2], "SELECT", "ENDS", -1); break; }
+            fmt_ms(u, (unsigned)((uint64_t)cs * 1000 / LE_SRC_RATE)); tile(&t[0], "START", u, (int)((uint64_t)cs * 100 / F)); fmt_ms(u, (unsigned)((uint64_t)ce * 1000 / LE_SRC_RATE)); tile(&t[1], "END", u, (int)((uint64_t)ce * 100 / F));
+            n = (unsigned)fmt_int(b, 1 << chop_zoom); b[n++] = 'X'; b[n] = 0; tile(&t[2], "ZOOM", b, chop_zoom * 100 / 8); n = (unsigned)fmt_int(b, 1 << chop_gain); b[n++] = 'X'; b[n] = 0; tile(&t[3], "GAIN", b, chop_gain * 25); break; }
+
         fmt_ms(u, (unsigned)((uint64_t)z->start * 1000 / LE_SRC_RATE)); tile(&t[0], "START", u, (int)((uint64_t)z->start * 100 / F)); fmt_ms(u, (unsigned)((uint64_t)e * 1000 / LE_SRC_RATE)); tile(&t[1], "END", u, (int)((uint64_t)e * 100 / F));
         tile_int(&t[2], "VOLUME", z->vol, 0, 127); tile(&t[3], "REVERSE", z->rev ? "ON" : "OFF", -1); break; }
     case PG_GLO: tile_int(&t[0], "BPM", st.bpm, 40, 240); n = (unsigned)fmt_int(b, st.beats); b[n++] = '/'; b[n++] = '4'; b[n] = 0; tile(&t[1], "MEASURE", b, -1);
@@ -310,7 +336,10 @@ static void page_adjust(unsigned pg, unsigned k, int d, uint32_t now)
     case PG_ENV: { uint8_t *p = k == 0 ? &z->a : k == 1 ? &z->d : k == 2 ? &z->s : &z->r; *p = (uint8_t)bump(*p, d, 0, 127); break; }
     case PG_LFO: if (k == 0) z->lfo_rate = (uint8_t)bump(z->lfo_rate, d, 0, 127); else if (k == 1) z->lfo_depth = (uint8_t)bump(z->lfo_depth, d, 0, 127); else if (k == 2) z->lfo_shape = (uint8_t)bump(z->lfo_shape, sgn, 0, 3); else z->lfo_target = (uint8_t)bump(z->lfo_target, sgn, 0, 2); break;
     case PG_EDIT: if (!sl) break;
-        if (chop_on()) { unsigned ci = chop_idx(); if (k == 0) chop_sel = (uint8_t)bump((int)ci, sgn, 0, (int)le_chop_count() - 1); else if (k == 3) chop_fine = sgn > 0; else le_chop_nudge(ci, k == 2, d * le_chop_step(ci, chop_fine)); break; }
+        if (chop_on()) { if (le_chop_marking()) break; unsigned ci = chop_idx(); uint32_t F = sl->frames, vl = view_len(F); int32_t stp = (int32_t)(vl / 220U); if (stp < 1) stp = 1;
+            if (k < 2) { le_chop_nudge(ci, k == 1, d * stp); uint32_t cs, ce; le_chop_get(ci, &cs, &ce); chop_focus = k == 1 ? ce : cs; }      /* K1 start, K2 end: one pixel of the zoomed view per detent */
+            else if (k == 2) chop_zoom = (uint8_t)bump(chop_zoom, sgn, 0, 8); else chop_gain = (uint8_t)bump(chop_gain, sgn, 0, 4);
+            break; }
         if (k == 0 || k == 1) { uint32_t F = sl->frames, step = F / 128 / 20 * 20; if (step < 20) step = 20; int64_t e = z->end ? z->end : F;
             if (k == 0) { int64_t s2 = (int64_t)z->start + (int64_t)d * step; if (s2 < 0) s2 = 0; if (s2 > e - 4 * (int64_t)step) s2 = e - 4 * (int64_t)step; if (s2 < 0) s2 = 0; z->start = (uint32_t)s2; }
             else { e += (int64_t)d * step; if (e < (int64_t)z->start + 4 * (int64_t)step) e = (int64_t)z->start + 4 * step; z->end = e >= (int64_t)F ? 0 : (uint32_t)e; } }
@@ -342,9 +371,15 @@ static void page_select(unsigned pg, int d, uint32_t now)       /* the SELECT kn
     case PG_ARP: { le_arp_t *a = le_arp(); uint8_t on = sgn > 0; if (a->on != on) { a->on = on; if (!on) le_arp_release(); } unsaved = 1; break; }
     case PG_SEQ: case PG_SAVE: le_seq_select((unsigned)bump(st.pattern, sgn, 0, LS_PATTERNS - 1)); break;
     case PG_GLO: break;
-    case PG_EDIT: { static const uint8_t o[5] = {0, 4, 8, 12, 16}; unsigned c = chop_on() ? le_chop_count() : 0; int i = 0; while (i < 4 && o[i] < c) ++i;
-        if (o[i] == c) i = bump(i, sgn, 0, 4); else if (sgn < 0) i = bump(i, -1, 0, 4);
-        if (!o[i]) le_chop_off(); else { int r = le_chop_lazy((unsigned)az, o[i]); if (r < 0) say(r == -2 ? "KIT: NO CHOP" : "CANT CHOP", now); else chop_sel = 0; } unsaved = 1; break; }
+    case PG_EDIT: { const lfp_info_t *in = le_info(); if (!in || (unsigned)az >= in->n_slots) break;
+        if (le_chop_marking()) { lazy_finish((unsigned)le_chop_mark_end(), now); break; }                  /* SELECT ends a lazy take */
+        int cur = chop_on() ? chop_mode : 0, nm = bump(cur, sgn, 0, 5), r = 0; if (nm == cur) break;
+        if (nm == 0) le_chop_off(); else if (nm <= 3) r = le_chop_even((unsigned)az, 4U << (nm - 1)); else if (nm == 4) r = le_chop_transient((unsigned)az, LE_CHOPS);
+        else { r = le_chop_mark_begin((unsigned)az); if (r >= 0) { lazy_n = 0; lazy_ph = -1; lazy_t0 = now; le_note_on(in->slot[az].lo, 100); } }
+        if (r < 0) { say(r == -2 ? "KIT: NO CHOP" : "CANT CHOP", now); break; }
+        chop_mode = (uint8_t)nm; chop_sel = 0; chop_zoom = 0; if (nm) { uint32_t cs = 0; le_chop_get(0, &cs, 0); chop_focus = cs; }
+        if (nm == 4) { static char hm[16]; unsigned n = (unsigned)fmt_int(hm, r); put(hm, n, " HITS"); say(hm, now); }
+        unsaved = 1; break; }
     case PG_SONG: { unsigned len = le_song_len(); int r;
         if (sgn > 0) { unsigned lp = len ? 0 : st.pattern, lr = 1; if (len) le_song_get(len - 1, &lp, &lr); r = le_song_append(len ? lp : (unsigned)st.pattern, lr); if (r == 0) song_sel = (uint8_t)le_song_len() - 1; }
         else r = len ? le_song_remove(song_sel < len ? song_sel : len - 1) : 0;
@@ -404,22 +439,47 @@ static void draw_header(int force)
     n = 0; b[n++] = 'Z'; n += (unsigned)fmt_int(b + n, bank + 1); b[n] = 0; draw_text(208, 15, 1, b, COL_FG, COL_BAR);
     if (unsaved) draw_text(226, 5, 1, "*", COL_ACC, COL_BAR);
 }
-static void draw_wave(unsigned y0, unsigned h, int markers)       /* the active zone; start / end markers on EDIT */
+static int wave_peak(void) { int pk = 2; for (unsigned c = 0; c < 220; ++c) { if (wmax[c] > pk) pk = wmax[c]; if (-wmin[c] > pk) pk = -wmin[c]; } return pk; }      /* the loudest peak of the whole sample fills the height */
+static int fcol(uint32_t f, uint32_t vs, uint32_t vl) { return (int)(((int64_t)f - (int64_t)vs) * 220 / (int64_t)vl); }     /* frame -> column of the view, may be off screen */
+static void wave_col(unsigned c, uint16_t cc) { int pk = wave_peak(), hi = wmax[c] * EDIT_WH / (2 * pk), lo = -wmin[c] * EDIT_WH / (2 * pk); if (hi < 0) hi = 0; if (lo < 0) lo = 0; gfx_fill(10 + c, EDIT_WY + EDIT_WH / 2 - (unsigned)hi, 1, (unsigned)(hi + lo + 1), cc); }
+static void num_at(unsigned x, unsigned y, unsigned n, uint16_t c) { char nb[4]; fmt_int(nb, (int)n); draw_text(x, y, 1, nb, c, COL_BG); }
+static void draw_wave(unsigned y0, unsigned h, int markers)       /* the active zone; on EDIT: start / end markers, or the chop regions in a zoomed, expanded view */
 {
     const lfp_info_t *in = le_info(); if (!in || (unsigned)az >= in->n_slots) return; const lfp_slot_t *s = &in->slot[az]; le_zone_t *z = le_zone((unsigned)az);
     uint16_t col = zone_col[az % 12]; unsigned cy = y0 + h / 2;
     gfx_fill(10, cy, 220, 1, COL_BAR);
     if (!wave_ready) { gfx_fill(10, y0, 220, h, COL_BG); gfx_fill(10, cy, 220, 1, COL_BAR); unsigned pct = wave_sb * LOFI_SUPER * 100 / (s->frames ? s->frames : 1); char b[8]; fmt_int(b, (int)pct); unsigned n = 0; while (b[n]) ++n; b[n++] = '%'; b[n] = 0; draw_text(10, y0 + 2, 1, b, COL_DIM, COL_BG); }
-    int pk = 2; for (unsigned c = 0; c < 220; ++c) { if (wmax[c] > pk) pk = wmax[c]; if (-wmin[c] > pk) pk = -wmin[c]; }      /* normalised: the loudest peak of the sample fills the whole height */
+    uint32_t F = s->frames ? s->frames : 1, vs = 0, vl = F; const int8_t *mn = wmin, *mx = wmax; int cw = markers && chop_on(), mk = cw && le_chop_marking(), gain = cw && !mk ? 1 << chop_gain : 1;
+    if (cw) { vl = view_len(F); if (vl < F) { vs = view_start(F, vl); view_compute(s, vs, vl); mn = vmin; mx = vmax; } }
+    int pk = wave_peak(), sx = 0, ex = 220;
+    if (markers) { sx = fcol(z->start, vs, vl); ex = z->end ? fcol(z->end, vs, vl) : 220; }
+    if (cw) { uint32_t cs, ce; le_chop_get(chop_idx(), &cs, &ce); sx = fcol(cs, vs, vl); ex = fcol(ce, vs, vl); }
+    if (mk) { int32_t pp = le_chop_pos(); int pc = pp >= 0 ? fcol((uint32_t)pp, 0, F) : -1; sx = 0; ex = pc + 1; lazy_ph = pc; }      /* a lazy take: the part already played is lit */
     for (unsigned c = 0; c < 220; ++c) {
-        int hi = wmax[c] * (int)h / (2 * pk), lo = -wmin[c] * (int)h / (2 * pk); if (hi < 0) hi = 0; if (lo < 0) lo = 0;
-        unsigned x = 10 + c; uint16_t cc = col;
-        if (markers) { unsigned sx = (unsigned)((uint64_t)z->start * 220 / s->frames), ex = z->end ? (unsigned)((uint64_t)z->end * 220 / s->frames) : 220; if (chop_on()) { uint32_t cs, ce; le_chop_get(chop_idx(), &cs, &ce); sx = (unsigned)((uint64_t)cs * 220 / s->frames); ex = (unsigned)((uint64_t)ce * 220 / s->frames); } if (c < sx || c >= ex) cc = COL_DIM; }
-        gfx_fill(x, cy - (unsigned)hi, 1, (unsigned)(hi + lo + 1), cc);
+        int hi = mx[c] * (int)h * gain / (2 * pk), lo = -mn[c] * (int)h * gain / (2 * pk); if (hi < 0) hi = 0; if (lo < 0) lo = 0; if (hi > (int)h / 2) hi = (int)h / 2; if (lo > (int)h / 2) lo = (int)h / 2;
+        uint16_t cc = markers && ((int)c < sx || (int)c >= ex) ? COL_DIM : col;
+        gfx_fill(10 + c, cy - (unsigned)hi, 1, (unsigned)(hi + lo + 1), cc);
     }
-    if (markers && chop_on()) { for (unsigned i = 0; i < le_chop_count(); ++i) { uint32_t cs, ce; le_chop_get(i, &cs, &ce); unsigned x0 = (unsigned)((uint64_t)cs * 220 / s->frames), x1 = (unsigned)((uint64_t)ce * 220 / s->frames); if (x1 > 219) x1 = 219; gfx_fill(10 + x0, y0, 1, 6, COL_ACC); gfx_fill(10 + x1, y0, 1, 6, COL_ACC); if (i == chop_idx()) { gfx_fill(10 + x0, y0, 1, h, 0xffff); gfx_fill(10 + x1, y0, 1, h, 0xffff); } char nb[4]; nb[0] = (char)(i < 9 ? '1' + i : '0' + (i + 1) / 10); nb[1] = i < 9 ? 0 : (char)('0' + (i + 1) % 10); nb[2] = 0; if (x1 - x0 > 14) draw_text(12 + x0, y0 + 8, 1, nb, i == chop_idx() ? COL_FG : COL_DIM, COL_BG); } }
-    else if (markers) { unsigned sx = (unsigned)((uint64_t)z->start * 220 / s->frames), ex = z->end ? (unsigned)((uint64_t)z->end * 220 / s->frames) : 219; gfx_fill(10 + sx, y0, 1, h, 0xffff); gfx_fill(10 + (ex > 219 ? 219 : ex), y0, 1, h, 0xffff); }
+    if (mk) { for (unsigned i = 0; i < lazy_n; ++i) { int x = fcol(lazy_mk[i], 0, F); if (x >= 0 && x < 220) { gfx_fill(10 + (unsigned)x, y0, 1, h, 0xffff); if (x < 205) num_at(12 + (unsigned)x, y0 + 8, i + 1, COL_FG); } } }
+    else if (cw) {
+        for (unsigned i = 0; i < le_chop_count(); ++i) { uint32_t cs, ce; le_chop_get(i, &cs, &ce); int x0 = fcol(cs, vs, vl), x1 = fcol(ce, vs, vl); int sel = i == chop_idx();
+            if (x0 >= 0 && x0 < 220) gfx_fill(10 + (unsigned)x0, y0, 1, sel ? h : 6, sel ? 0xffff : COL_ACC);
+            if (x1 >= 0 && x1 < 220) gfx_fill(10 + (unsigned)x1, y0, 1, sel ? h : 6, sel ? 0xffff : COL_ACC);
+            if (x0 >= 0 && x0 < 205 && x1 - x0 > 12) num_at(12 + (unsigned)x0, y0 + 8, i + 1, sel ? COL_FG : COL_DIM); }
+    }
+    else if (markers) { if (sx >= 0 && sx < 220) gfx_fill(10 + (unsigned)sx, y0, 1, h, 0xffff); if (ex >= 0) gfx_fill(10 + (ex > 219 ? 219U : (unsigned)ex), y0, 1, h, 0xffff); }
     if (z->rev) draw_text(10, y0 + h - 8, 1, "<<<<", COL_ACC, COL_BG);
+}
+static void lazy_finish(unsigned n, uint32_t now)        /* the take is over: the marks are the regions */
+{
+    static char lm[16]; if (le_chop_slot() == az) { le_note_off(le_info()->slot[az].lo); chop_sel = 0; chop_zoom = 0; uint32_t cs = 0; le_chop_get(0, &cs, 0); chop_focus = cs; }
+    unsigned k = (unsigned)fmt_int(lm, (int)n); put(lm, k, n == 1 ? " CHOP" : " CHOPS"); say(lm, now); dirty |= 3;
+}
+static void lazy_progress(void)      /* a lazy take: light the columns the playhead has passed, a few per tick */
+{
+    const lfp_info_t *in = le_info(); if (!in || (unsigned)az >= in->n_slots || !gfx_idle()) return;
+    int32_t pp = le_chop_pos(); if (pp < 0) return; int pc = fcol((uint32_t)pp, 0, in->slot[az].frames ? in->slot[az].frames : 1); if (pc > 219) pc = 219; if (pc <= lazy_ph) return;
+    for (int c = lazy_ph + 1; c <= pc; ++c) wave_col((unsigned)c, zone_col[az % 12]); lazy_ph = pc;
 }
 static void draw_zone_line(unsigned y)
 {
@@ -503,7 +563,10 @@ static void draw_vis(void)
     }
     switch (page) {
     case PG_HOME: draw_strip(in, 32); draw_zone_line(58); draw_wave(74, 70, 0); break;
-    case PG_EDIT: draw_zone_line(30); { char cb[12]; unsigned cn = 0; if (chop_on()) { cn = put(cb, cn, "CHOP "); cn += (unsigned)fmt_int(cb + cn, (int)le_chop_count()); } else put(cb, 0, "SELECT=CHOP"); draw_text(chop_on() ? 190 : 150, 32, 1, cb, COL_ACC, COL_BG); } draw_wave(46, 98, 1); break;
+    case PG_EDIT: draw_zone_line(30); { static const char *const mnm[6] = {"CHOP", "4 EVEN", "8 EVEN", "16 EVEN", "HITS", "LAZY"}; char cb[24]; unsigned cn = 0;
+        if (!chop_on()) cn = put(cb, 0, "SELECT=CHOP"); else if (le_chop_marking()) cn = put(cb, 0, "LAZY: MARK"); else { cn = put(cb, 0, mnm[chop_mode]); if (chop_mode == 0 || chop_mode >= 4) { cb[cn++] = ' '; cn += (unsigned)fmt_int(cb + cn, (int)le_chop_count()); } cn = put(cb, cn, "  R"); cn += (unsigned)fmt_int(cb + cn, (int)chop_idx() + 1); cb[cn] = 0; }
+        draw_text(234 - cn * 6, 32, 1, cb, COL_ACC, COL_BG); }
+        draw_wave(EDIT_WY, EDIT_WH, 1); if (msg_until) draw_text(10, 134, 1, msg_text, COL_ACC, COL_BG); break;
     case PG_ENV: {
         draw_zone_line(30); unsigned wa = 12 + z->a * 38 / 127, wd = 12 + z->d * 38 / 127, ws = 36, wr = 12 + z->r * 38 / 127, top = 56, bot = 140, sy = bot - (unsigned)z->s * (bot - top) / 127; unsigned x = 14;
         gfx_fill(10, bot + 1, 220, 1, COL_BAR); line((int)x, (int)bot, (int)(x + wa), (int)top, zone_col[az % 12]); x += wa; line((int)x, (int)top, (int)(x + wd), (int)sy, zone_col[az % 12]); x += wd;
@@ -575,7 +638,7 @@ static void leds_refresh(uint32_t now)
     if (st.state == LS_REC || (st.state == LS_FREE && (!st.armed || (now / 250U & 1U))) || (st.state == LS_COUNTIN && (now / 250U & 1U))) want |= 1ull << BTN_REC;
     for (unsigned k = 0; k < KEYS; ++k) {
         int zz = zone_of_note(in, (int)bank * 32 + (int)k); int on;
-        switch (page) { case PG_FX: on = k < PN_COUNT; break; case PG_SAVE: on = k < LS_PATTERNS && (le_seq_pattern_count(k) || k == st.pattern); break; case PG_SONG: on = k < LS_PATTERNS; break; case PG_SEL: on = zz >= 0 && !le_zone((unsigned)zz)->mute; break; default: on = zz >= 0; }
+        switch (page) { case PG_FX: on = k < PN_COUNT; break; case PG_SAVE: on = k < LS_PATTERNS && (le_seq_pattern_count(k) || k == st.pattern); break; case PG_SONG: on = k < LS_PATTERNS; break; case PG_EDIT: on = chop_on() ? k < (le_chop_marking() ? (unsigned)LE_CHOPS : le_chop_count()) : zz >= 0; break; case PG_SEL: on = zz >= 0 && !le_zone((unsigned)zz)->mute; break; default: on = zz >= 0; }
         if (page != PG_FX && page != PG_SAVE && page != PG_SONG && page != PG_SEL && (sounding >> k & 1U)) on = !on;     /* a key that is sounding flips: the lit keys of the zone blink off while they play */
         if (on) want |= 1ull << (14 + k);
     }
@@ -593,7 +656,13 @@ static void key_press(unsigned k, uint32_t now)
     case PG_SAVE: if (k < LS_PATTERNS) { le_seq_select(k); key_act[k] = 4; dirty |= 3; } break;
     case PG_SONG: if (k < LS_PATTERNS) { if (le_song_append(k, 1) == 0) song_sel = (uint8_t)le_song_len() - 1; else say("STOP FIRST", now); key_act[k] = 4; dirty |= 3; } break;
     default:
-        if (page == PG_EDIT && chop_on() && zz >= 0 && zz == az && note >= (int)in->slot[az].lo && note - (int)in->slot[az].lo < (int)le_chop_count()) { chop_sel = (uint8_t)(note - in->slot[az].lo); dirty |= 3; }
+        if (page == PG_EDIT && chop_on() && zz == az && note >= (int)in->slot[az].lo) {
+            if (le_chop_marking()) {                                                                   /* lazy chop: the key marks the start of the next region at the playhead */
+                int32_t pp = le_chop_pos(); int r = le_chop_mark(); key_act[k] = 4;
+                if (r > (int)lazy_n && lazy_n < LE_CHOPS && pp >= 0) { lazy_mk[lazy_n++] = (uint32_t)pp; unsigned x = (unsigned)((uint64_t)pp * 220 / in->slot[az].frames); gfx_fill(10 + x, EDIT_WY, 1, EDIT_WH, 0xffff); }
+                if (!le_chop_marking()) lazy_finish(le_chop_count(), now);
+                dirty |= 1; break; }
+            if (note - (int)in->slot[az].lo < (int)le_chop_count()) { chop_sel = (uint8_t)(note - in->slot[az].lo); uint32_t cs; le_chop_get(chop_sel, &cs, 0); chop_focus = cs; dirty |= 3; } }
         held_note[k] = (int8_t)note; if (zz >= 0 && zz != az) { az = zz; dirty |= 3; }
         if (le_arp()->on) { le_arp_note_on((unsigned)note, 100); key_act[k] = 2; } else { le_note_on((unsigned)note, 100); key_act[k] = 1; }
         break;
@@ -716,6 +785,7 @@ void groove_screen_control(void)
         gfx_flush(150); prevb = c.buttons; return;
     }
     wave_step();
+    if (le_chop_marking()) { if (page == PG_EDIT) lazy_progress(); if (now - lazy_t0 > 300U && le_chop_pos() < 0) lazy_finish((unsigned)le_chop_mark_end(), now); }      /* the zone has played out: the take ends by itself */
     uint32_t pressed = c.buttons & ~prevb; prevb = c.buttons;
     /* the page buttons: each one is a screen of four parameters; the pressed one lights, the others go dark; again = back to HOME */
     for (unsigned p = 0; p < PG_COUNT; ++p) if (p != PG_SONG && pressed >> page_btn[p] & 1U) {

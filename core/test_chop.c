@@ -18,8 +18,8 @@ int main(void){
   long fr, en, fr0, en0, fr1, en1;
 
   assert(le_chop_slot() == -1 && le_chop_count() == 0);
-  assert(le_chop_lazy(0, 4) == -2 && "a kit key cannot be chopped"); assert(le_chop_lazy(7, 4) == -1 && "no such zone");
-  assert(le_chop_lazy(1, 2) == 2 && le_chop_slot() == 1 && le_chop_count() == 2);
+  assert(le_chop_even(0, 4) == -2 && "a kit key cannot be chopped"); assert(le_chop_even(7, 4) == -1 && "no such zone");
+  assert(le_chop_even(1, 2) == 2 && le_chop_slot() == 1 && le_chop_count() == 2);
   uint32_t s, e; assert(le_chop_get(0, &s, &e) == 0 && s == 0 && e == 16000); assert(le_chop_get(1, &s, &e) == 0 && s == 16000 && e == 32000); assert(le_chop_get(2, &s, &e) == -1);
   puts("lazy chop ok");
 
@@ -45,9 +45,9 @@ int main(void){
   puts("nudge ok");
 
   /* count limits: at most the zone's keys (12) and LE_CHOPS */
-  assert(le_chop_lazy(1, 99) == 12 && le_chop_count() == 12); assert(le_chop_lazy(1, 0) == 1 && le_chop_count() == 1);
+  assert(le_chop_even(1, 99) == 12 && le_chop_count() == 12); assert(le_chop_even(1, 0) == 1 && le_chop_count() == 1);
   /* a trimmed zone is chopped inside its start..end */
-  le_zone(1)->start = 8000; le_zone(1)->end = 24000; assert(le_chop_lazy(1, 4) == 4); assert(le_chop_get(0, &s, &e) == 0 && s == 8000 && e == 12000); assert(le_chop_get(3, &s, &e) == 0 && s == 20000 && e == 24000);
+  le_zone(1)->start = 8000; le_zone(1)->end = 24000; assert(le_chop_even(1, 4) == 4); assert(le_chop_get(0, &s, &e) == 0 && s == 8000 && e == 12000); assert(le_chop_get(3, &s, &e) == 0 && s == 20000 && e == 24000);
   le_zone(1)->start = 0; le_zone(1)->end = 0;
   puts("limits ok");
 
@@ -55,7 +55,7 @@ int main(void){
   le_chop_off(); assert(le_chop_slot() == -1 && le_chop_count() == 0); play(62, &fr, &en); assert(fr > 128 && en > 0 && "chop off: the key plays the sample"); puts("chop off ok");
 
   /* save / load with the settings; an older save (no trailer) loads with no chop; a bad trailer is dropped and the rest loads */
-  assert(le_chop_lazy(1, 4) == 4); assert(le_chop_nudge(2, 0, 321) == 0); assert(le_chop_nudge(3, 1, -77) == 0);
+  assert(le_chop_even(1, 4) == 4); assert(le_chop_nudge(2, 0, 321) == 0); assert(le_chop_nudge(3, 1, -77) == 0);
   uint32_t ss[4], ee[4]; for (unsigned i = 0; i < 4; i++) assert(le_chop_get(i, &ss[i], &ee[i]) == 0);
   static uint8_t buf[4096]; unsigned n = le_settings_export(buf, sizeof buf); printf("  settings %u bytes\n", n); unsigned trailer = 4 + 8 * 4;
   assert(buf[n - trailer] == 'C' && buf[n - trailer + 1] == 'H' && buf[n - trailer + 2] == 1 && buf[n - trailer + 3] == 4);
@@ -68,5 +68,5 @@ int main(void){
   puts("chop save/load ok");
 
   /* a new pack drops the chop */
-  assert(le_chop_lazy(1, 3) == 3); assert(le_bind(img, bytes) == 0); assert(le_chop_count() == 0 && le_chop_slot() == -1); puts("rebind clears chop");
+  assert(le_chop_even(1, 3) == 3); assert(le_bind(img, bytes) == 0); assert(le_chop_count() == 0 && le_chop_slot() == -1); puts("rebind clears chop");
   puts("chop tests passed"); return 0; }

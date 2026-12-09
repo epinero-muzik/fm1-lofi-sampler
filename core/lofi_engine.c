@@ -16,6 +16,7 @@ enum { EV_ON = 1, EV_OFF, EV_ALLOFF, EV_AON, EV_AOFF, EV_ARELEASE, EV_ZCUT, EV_S
 typedef struct { uint8_t type, slot, key, vel; int32_t pitch_q8; } event_t;   /* pitch: 1/48 octave steps x 256 relative to the sample */
 static struct { int8_t slot; uint8_t n; uint32_t s[LE_CHOPS], e[LE_CHOPS]; } ch = { -1, 0, {0}, {0} };     /* the chop table, see le_chop_* */
 #define CHOP_MIN_FRAMES 32
+static struct { volatile uint8_t on; uint8_t n; uint32_t m[LE_CHOPS], b1; } lz;     /* lazy chop marks, see le_chop_mark_*: while it runs the zone plays forward */
 static FM1_AUDIO_CODE int chop_is(unsigned slot) { return ch.n && (int)slot == ch.slot; }
 typedef struct {
     uint8_t active, released, fast, oneshot, loop, rev, key, vel, stage; uint16_t slot;
@@ -228,7 +229,7 @@ static FM1_AUDIO_CODE void start_voice(voice_t *v, const event_t *e)
 {
     const lfp_slot_t *s = &g.info.slot[e->slot]; const le_zone_t *z = &g.zone[e->slot];
     v->active = 1; v->released = 0; v->slot = e->slot; v->key = e->key; v->vel = e->vel; v->age = ++g.age; v->stage = 0;
-    v->oneshot = (s->flags & 4) != 0; v->loop = (s->flags & 1) && s->loop_end != LFP_NO_LOOP; v->rev = z->rev && !v->loop;
+    v->oneshot = (s->flags & 4) != 0; v->loop = (s->flags & 1) && s->loop_end != LFP_NO_LOOP; v->rev = z->rev && !v->loop && !lz.on;
     v->data = g.pack + s->offset; v->frames = s->frames; v->nsb = (s->frames + LOFI_SUPER - 1) / LOFI_SUPER; v->loop_start = s->loop_start; v->loop_end = s->loop_end;
     v->start = z->start < s->frames ? z->start : 0; v->end = z->end && z->end <= s->frames ? z->end : s->frames; if (v->end <= v->start + 8) { v->start = 0; v->end = s->frames; }
     if (chop_is(e->slot)) { unsigned ci = e->key >= s->lo ? (unsigned)e->key - s->lo : 0; if (ci < ch.n) { v->start = ch.s[ci]; v->end = ch.e[ci]; } }     /* the key's region */
@@ -486,7 +487,22 @@ void le_seq_status_get(struct le_seq_status *st)
 }
 unsigned le_seq_pattern_count(unsigned p) { return p < LS_PATTERNS ? q.count[p] : 0; }
 /* ---- chop: control side ---- */
-int le_chop_lazy(unsigned slot, unsigned n)
+static void chop_apply(unsigned slot, unsigned n, const uint32_t *ss, const uint32_t *ee)
+{
+    if (ch.slot >= 0 && (unsigned)ch.slot != slot) le_zone_cut((unsigned)ch.slot);
+    ch.n = 0; for (unsigned i = 0; i < n; i++) { ch.s[i] = ss[i]; ch.e[i] = ee[i]; } ch.slot = (int8_t)slot; ch.n = (uint8_t)n;      /* n last: the audio side sees a whole table */
+    le_zone_cut(slot);
+}
+static int chop_range(unsigned slot, uint32_t *b0, uint32_t *b1, unsigned *maxn)       /* the zone's start..end, or < 0 */
+{
+    if (!g.bound || slot >= g.info.n_slots) return -1;
+    const lfp_slot_t *s = &g.info.slot[slot]; const le_zone_t *z = &g.zone[slot];
+    if (s->lo == s->hi) return -2;
+    *b0 = z->start < s->frames ? z->start : 0; *b1 = z->end && z->end <= s->frames ? z->end : s->frames;
+    if (*b1 <= *b0 + CHOP_MIN_FRAMES) { *b0 = 0; *b1 = s->frames; }
+    *maxn = (unsigned)(s->hi - s->lo + 1); if (*maxn > LE_CHOPS) *maxn = LE_CHOPS; return 0;
+}
+int le_chop_even(unsigned slot, unsigned n)
 {
     if (!g.bound || slot >= g.info.n_slots) return -1;
     const lfp_slot_t *s = &g.info.slot[slot]; const le_zone_t *z = &g.zone[slot];
@@ -497,11 +513,71 @@ int le_chop_lazy(unsigned slot, unsigned n)
     if ((b1 - b0) / CHOP_MIN_FRAMES < n) n = (b1 - b0) / CHOP_MIN_FRAMES; if (n < 1) return -3;
     uint32_t len = b1 - b0; uint32_t ss[LE_CHOPS], ee[LE_CHOPS];
     for (unsigned i = 0; i < n; i++) { ss[i] = b0 + (uint32_t)((uint64_t)len * i / n); ee[i] = b0 + (uint32_t)((uint64_t)len * (i + 1) / n); }
-    if (ch.slot >= 0 && (unsigned)ch.slot != slot) le_zone_cut((unsigned)ch.slot);
-    ch.n = 0; for (unsigned i = 0; i < n; i++) { ch.s[i] = ss[i]; ch.e[i] = ee[i]; } ch.slot = (int8_t)slot; ch.n = (uint8_t)n;      /* n last: the audio side sees a whole table */
-    le_zone_cut(slot); return (int)n;
+    chop_apply(slot, n, ss, ee); return (int)n;
 }
-void le_chop_off(void) { if (ch.slot >= 0) le_zone_cut((unsigned)ch.slot); ch.n = 0; ch.slot = -1; }
+/* transient detection: the zone's audio is cut where it hits. Energy per ~5 ms window (|x| average), onset = the rise over the average of the 6 windows before it;
+ * the n-1 strongest onsets (at least 60 ms apart, at least 1/8 of the strongest) become region starts, 10 ms early so the attack is kept. Region 0 always starts at the zone start. */
+enum { TR_WIN_MAX = 4096 };
+static uint16_t tr_en[TR_WIN_MAX];
+int le_chop_transient(unsigned slot, unsigned n)
+{
+    uint32_t b0, b1; unsigned maxn; int r = chop_range(slot, &b0, &b1, &maxn); if (r < 0) return r;
+    const lfp_slot_t *s = &g.info.slot[slot]; if (n < 1) n = 1; if (n > maxn) n = maxn;
+    uint32_t W = 80; while ((b1 - b0) / W >= TR_WIN_MAX) W += 16;
+    unsigned nw = (b1 - b0) / W; if (nw < 8) return -3;
+    { int16_t pcm[LOFI_SUPER]; unsigned wi = 0, cnt = 0; uint32_t acc = 0;
+      for (uint32_t sb = b0 / LOFI_SUPER; sb * LOFI_SUPER < b1 && wi < nw; sb++) {
+        lofi_decode_super(g.pack + s->offset + sb * LOFI_SUPER_BYTES, pcm);
+        for (unsigned i = 0; i < LOFI_SUPER; i++) { uint32_t f = sb * LOFI_SUPER + i; if (f < b0) continue; if (f >= b1 || wi >= nw) break;
+            int v = pcm[i]; acc += (uint32_t)(v < 0 ? -v : v); if (++cnt == W) { tr_en[wi++] = (uint16_t)(acc / W); acc = 0; cnt = 0; } } } }
+    { uint16_t ring[6] = {0}; unsigned filled = 0, rs = 0; uint32_t sum = 0;       /* the rise over the recent average, in place */
+      for (unsigned i = 0; i < nw; i++) { uint16_t e = tr_en[i]; uint32_t avg = filled ? sum / filled : e; tr_en[i] = e > avg ? (uint16_t)(e - avg) : 0;
+          if (filled == 6) sum -= ring[rs]; else filled++; ring[rs] = e; sum += e; rs = (rs + 1) % 6; } }
+    uint16_t maxf = 0; for (unsigned i = 0; i < nw; i++) if (tr_en[i] > maxf) maxf = tr_en[i];
+    unsigned sp = (960 + W - 1) / W; uint16_t thr = maxf / 8; if (thr < 200) thr = 200;
+    for (unsigned i = 0; i < sp && i < nw; i++) tr_en[i] = 0;
+    uint32_t pick[LE_CHOPS]; unsigned np = 0; pick[np++] = b0;
+    while (np < n) {
+        unsigned bi = 0; uint16_t bf = 0; for (unsigned i = 0; i < nw; i++) if (tr_en[i] > bf) { bf = tr_en[i]; bi = i; }
+        if (bf < thr) break;
+        pick[np++] = b0 + (bi >= 2 ? (bi - 2) * W : 0);
+        for (unsigned j = bi > sp ? bi - sp : 0; j <= bi + sp && j < nw; j++) tr_en[j] = 0;
+    }
+    for (unsigned i = 2; i < np; i++) { uint32_t v = pick[i]; unsigned j = i; while (j > 1 && pick[j - 1] > v) { pick[j] = pick[j - 1]; j--; } pick[j] = v; }
+    uint32_t ss[LE_CHOPS], ee[LE_CHOPS]; for (unsigned i = 0; i < np; i++) { ss[i] = pick[i]; ee[i] = i + 1 < np ? pick[i + 1] : b1; }
+    chop_apply(slot, np, ss, ee); return (int)np;
+}
+/* lazy chop (EP OS style): the zone plays once at its own pitch from its start; every mark is the start of the next region at the playhead, the region before it ends there. */
+int32_t le_chop_pos(void)       /* the frame the chopped zone's voice is at, -1 = not playing */
+{
+    if (ch.slot < 0) return -1;
+    for (unsigned i = 0; i < LE_VOICES; i++) { const voice_t *v = &g.v[i]; if (v->active && v->slot == (unsigned)ch.slot) return (int32_t)(v->phase >> 32); }
+    return -1;
+}
+int le_chop_mark_begin(unsigned slot)
+{
+    int r = le_chop_even(slot, 1); if (r < 0) return r;
+    lz.on = 1; lz.n = 0; lz.b1 = ch.e[0]; return 0;
+}
+int le_chop_marking(void) { return lz.on; }
+unsigned le_chop_mark_count(void) { return lz.on ? lz.n : 0; }
+int le_chop_mark_end(void)
+{
+    if (!lz.on) return -1;
+    lz.on = 0; unsigned slot = (unsigned)ch.slot, n = lz.n; le_zone_cut(slot);
+    while (n && lz.m[n - 1] + CHOP_MIN_FRAMES > lz.b1) n--;
+    if (!n) return 0;                                                  /* no marks: the whole zone stays one region */
+    uint32_t ss[LE_CHOPS], ee[LE_CHOPS]; for (unsigned i = 0; i < n; i++) { ss[i] = lz.m[i]; ee[i] = i + 1 < n ? lz.m[i + 1] : lz.b1; }
+    chop_apply(slot, n, ss, ee); return (int)n;
+}
+int le_chop_mark(void)
+{
+    if (!lz.on) return -1;
+    int32_t p = le_chop_pos(); if (p < 0) return -2;
+    if (lz.n && (uint32_t)p < lz.m[lz.n - 1] + CHOP_MIN_FRAMES) return (int)lz.n;
+    lz.m[lz.n++] = (uint32_t)p; if (lz.n >= LE_CHOPS) { le_chop_mark_end(); return LE_CHOPS; } return (int)lz.n;
+}
+void le_chop_off(void) { lz.on = 0; if (ch.slot >= 0) le_zone_cut((unsigned)ch.slot); ch.n = 0; ch.slot = -1; }
 int le_chop_slot(void) { return ch.n ? ch.slot : -1; }
 unsigned le_chop_count(void) { return ch.n; }
 int le_chop_get(unsigned idx, uint32_t *s, uint32_t *e) { if (idx >= ch.n) return -1; if (s) *s = ch.s[idx]; if (e) *e = ch.e[idx]; return 0; }

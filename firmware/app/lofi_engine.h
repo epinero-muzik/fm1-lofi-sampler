@@ -44,7 +44,14 @@ le_zone_t *le_zone(unsigned slot);
 /* ---- chop (EP OS style): one melodic zone cut into up to LE_CHOPS regions. Key i of the zone plays region i at the sample's own pitch (like a kit);
  * keys past the last region are silent. Saved with the zone settings. ---- */
 enum { LE_CHOPS = 16 };
-int  le_chop_lazy(unsigned slot, unsigned n);     /* n equal regions over the zone's start..end (the whole sample if untrimmed): returns the count, or < 0 (not melodic, no pack, too short) */
+int  le_chop_even(unsigned slot, unsigned n);     /* n equal regions over the zone's start..end (the whole sample if untrimmed): returns the count, or < 0 (not melodic, no pack, too short) */
+int  le_chop_transient(unsigned slot, unsigned n);   /* cut where the audio hits: region 0 = the zone start + up to n-1 detected onsets; returns the count (>= 1) or < 0 */
+int  le_chop_mark_begin(unsigned slot);           /* lazy chop: arm it (one region over the zone, so a note on key 0 plays the zone at its own pitch) */
+int  le_chop_marking(void);
+unsigned le_chop_mark_count(void);
+int  le_chop_mark(void);                          /* a mark at the playhead = start of the next region; returns the marks so far, -2 = nothing is playing */
+int  le_chop_mark_end(void);                      /* build the table from the marks (none = one whole region); returns the count */
+int32_t le_chop_pos(void);                        /* the playhead of the chopped zone in frames, -1 = not playing */
 void le_chop_off(void);
 int  le_chop_slot(void);                          /* the chopped zone, -1 = none */
 unsigned le_chop_count(void);
