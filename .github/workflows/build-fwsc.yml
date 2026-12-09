@@ -62,6 +62,8 @@ jobs:
             $n = (Get-Item "$env:RUNNER_TEMP\$sec.bin").Length; "$sec $n"; $tot += $n
           }
           "IMAGE TOTAL $tot (limit 453921)"
+          $mp = (Get-ChildItem firmware/build -Recurse -Filter sdk.map | Select-Object -First 1).FullName
+          Select-String -Path $mp -Pattern "_MALLOC_SIZE" | Select-Object -First 3 | ForEach-Object { "HEAP " + $_.Line.Trim() }
           "--- biggest symbols (hex size, type, name)"
           & "$bin\llvm-nm.exe" --print-size --size-sort $elf | Select-Object -Last 120
       - name: Run in the FM-1 emulator and capture the screen
