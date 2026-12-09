@@ -605,34 +605,66 @@ static void key_release(unsigned k)
     key_act[k] = 0; down_keys &= ~(1UL << k);
 }
 
-/* ---- CHOPBOX OS start-up: a boom-bap bar. Eight steps (kick hat snare hat kick kick snare hat); each hit slams one piece of the name in, lights its pad and
- * chops one slice of a waveform. Then the credit. Any key or button skips it. About 3 s. ---- */
-enum { BOOT_STEP = 260, BOOT_NB = 34, BOOT_END = 3000 };
+/* ---- CHOPBOX OS start-up: one boom-bap bar on a 4x4 pad grid (808 colours: red, orange, yellow, cream per row). 16 steps; every step lights its pad and chops two
+ * bars of a waveform (kick tall, snare middle, hat short). The kick and snare steps slam the eight pieces of the name in. The lettering is the 5x7 font smoothed
+ * (EPX, twice), fattened, slanted, with a fire gradient, a white edge and a drop shadow. Then the credit. Any key or button skips it. ---- */
+enum { BOOT_STEP = 170, BOOT_END = 3400, BG_W = 29, BG_H = 41 };
 static uint8_t boot_done, boot_cred; static int8_t boot_step, boot_set; static uint32_t boot_ms;
-static const uint8_t boot_hit[8] = {2, 0, 1, 0, 2, 2, 1, 0};                 /* 0 hat, 1 snare, 2 kick */
-static uint16_t boot_col(unsigned s) { return boot_hit[s] == 2 ? COL_ACC : boot_hit[s] == 1 ? COL_FG : COL_DIM; }
-static void boot_item(unsigned s, unsigned dy, uint16_t col)
+static const uint8_t boot_hit[16] = {2, 0, 1, 0, 2, 2, 1, 0, 2, 0, 1, 2, 2, 0, 1, 1};      /* 0 hat, 1 snare, 2 kick */
+static const uint8_t boot_item_at[8] = {0, 2, 4, 5, 6, 8, 10, 11};                          /* the steps (all kicks and snares) that bring in C H O P B O X, OS */
+static const uint16_t pad_idle[4] = {0x4061, 0x4120, 0x41e1, 0x4207}, pad_mid[4] = {0xa8a2, 0x9280, 0x93e2, 0x8c4f}, pad_hot[4] = {0xe143, 0xfc60, 0xfea5, 0xf75a};
+static void epx(const uint8_t *s, unsigned w, unsigned h, uint8_t *d)       /* Scale2x: diagonals and corners of the pixel font become smooth */
 {
-    unsigned x = s < 7 ? 36 + s * 24 : 96, y = s < 7 ? 40 : 84, w = s < 7 ? 24 : 48; char t[3] = {0, 0, 0};
-    if (s < 7) t[0] = "CHOPBOX"[s]; else { t[0] = 'O'; t[1] = 'S'; }
-    gfx_fill(x, y - 8, w, 40, COL_BG); draw_text(x, y - dy, 4, t, col, COL_BG);
+    for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) {
+        uint8_t P = s[y * w + x], A = y ? s[(y - 1) * w + x] : 0, D = y + 1 < h ? s[(y + 1) * w + x] : 0, C = x ? s[y * w + x - 1] : 0, B = x + 1 < w ? s[y * w + x + 1] : 0;
+        uint8_t *o = d + 2 * y * 2 * w + 2 * x;
+        o[0] = (C == A && C != D && A != B) ? A : P; o[1] = (A == B && A != C && B != D) ? B : P; o[2 * w] = (D == C && D != B && C != A) ? C : P; o[2 * w + 1] = (B == D && B != A && D != C) ? D : P;
+    }
 }
-static void boot_pad(unsigned s, uint16_t col) { gfx_fill(8 + s * 28, 204, 24, 22, col); }
-static void boot_settle(unsigned s) { boot_item(s, 0, s < 7 ? COL_ACC : COL_FG); boot_pad(s, COL_BAR + 0x2104); }
+static void boot_glyph(unsigned x, unsigned y, char ch, unsigned oy, int flash, int cream)    /* oy 0 = the raised slam frame (white), 8 = settled */
+{
+    uint8_t b0[7 * 5], b1[14 * 10], b2[28 * 20], T[30 * 22]; const uint8_t *g = glyph((unsigned char)ch);
+    for (unsigned r = 0; r < 7; ++r) for (unsigned c = 0; c < 5; ++c) b0[r * 5 + c] = g[c] >> r & 1U;
+    epx(b0, 5, 7, b1); epx(b1, 10, 14, b2);
+    for (unsigned r = 0; r < 30; ++r) for (unsigned c = 0; c < 22; ++c) { uint8_t v = 0; for (int dy = -2; dy <= 0; ++dy) for (int dx = -2; dx <= 0; ++dx) { int yy = (int)r + dy, xx = (int)c + dx; if (yy >= 0 && yy < 28 && xx >= 0 && xx < 20 && b2[yy * 20 + xx]) v = 1; } T[r * 22 + c] = v; }     /* fatten by one pixel all round */
+    uint16_t *buf = gfx_pixels(x, y, BG_W, BG_H); for (unsigned i = 0; i < BG_W * BG_H; ++i) buf[i] = COL_BG;
+    static const uint16_t fire[3] = {0xfea5, 0xfc60, 0xf2c3}, ice[3] = {0xf75a, 0xc618, 0x9cd3};
+    const uint16_t *band = cream ? ice : fire, sh = cream ? 0x4208 : 0x5800;
+    for (int pass = flash ? 1 : 0; pass < 2; ++pass)
+        for (unsigned r = 0; r < 30; ++r) { unsigned slant = (29 - r) * 4 / 30;
+            for (unsigned c = 0; c < 22; ++c) { if (!T[r * 22 + c]) continue;
+                if (pass == 0) { buf[(r + oy + 3) * BG_W + c + slant + 3] = sh; continue; }
+                uint16_t col = band[r < 10 ? 0 : r < 20 ? 1 : 2]; if (!r || !c || !T[(r - 1) * 22 + c] || !T[r * 22 + c - 1]) col = 0xffff;      /* white edge on top and left */
+                buf[(r + oy) * BG_W + c + slant] = flash ? 0xffff : col; } }
+}
+static void boot_item(unsigned k, unsigned oy, int flash)
+{
+    if (k < 7) boot_glyph(15 + k * 30, 10, "CHOPBOX"[k], oy, flash, 0);
+    else { boot_glyph(90, 58, 'O', oy, flash, 1); boot_glyph(120, 58, 'S', oy, flash, 1); }
+}
+static void boot_pad(unsigned s, uint16_t col) { gfx_fill(11 + (s & 3) * 56, 156 + (s >> 2) * 18, 50, 14, col); }
+static void boot_settle(unsigned s)
+{
+    boot_pad(s, pad_mid[s >> 2]);
+    for (unsigned k = 0; k < 8; ++k) if (boot_item_at[k] == s) boot_item(k, 8, 0);
+}
 static void boot_anim(uint32_t now)
 {
-    uint32_t t = now - boot_ms; int step = (int)(t / BOOT_STEP); if (step > 7) step = 7;
+    uint32_t t = now - boot_ms; int step = (int)(t / BOOT_STEP); if (step > 15) step = 15;
+    if (boot_step < 0) for (unsigned s = 0; s < 16; ++s) boot_pad(s, pad_idle[s >> 2]);
     while (boot_step < step) {
         if (boot_step >= 0 && boot_set < boot_step) { boot_settle((unsigned)boot_step); boot_set = boot_step; }
-        unsigned n = (unsigned)++boot_step;
-        boot_item(n, 8, COL_FG); boot_pad(n, boot_col(n));                      /* the slam: the piece jumps in white, its pad lights */
-        for (unsigned i = n * BOOT_NB / 8; i < (n + 1) * BOOT_NB / 8; ++i) { unsigned h = 4 + ((i * 37u + 11u) % 23u) * 28u / 22u; gfx_fill(18 + i * 6, 144 - h / 2, 4, h, boot_col(n)); }
+        unsigned n = (unsigned)++boot_step, hit = boot_hit[n];
+        boot_pad(n, pad_hot[n >> 2]);
+        for (unsigned k = 0; k < 8; ++k) if (boot_item_at[k] == n) boot_item(k, 0, 1);       /* the slam: the piece jumps in white */
+        for (unsigned i = 2 * n; i < 2 * n + 2; ++i) { unsigned base = hit == 2 ? 30 : hit == 1 ? 22 : 10, h = base * (60 + (i * 37u + 11u) % 23u * 40u / 22u) / 100u; if (h < 3) h = 3;
+            gfx_fill(8 + i * 7, 122 - h / 2, 5, h, hit == 2 ? 0xfc60 : hit == 1 ? 0xf75a : 0x6b4d); }
     }
     if (boot_step >= 0 && boot_set < boot_step && t - (uint32_t)boot_step * BOOT_STEP >= 90U) { boot_settle((unsigned)boot_step); boot_set = boot_step; }
-    if (!boot_cred && t >= 8U * BOOT_STEP + 60U) {
-        if (boot_set < 7) { boot_settle(7); boot_set = 7; }
-        static const uint8_t cut[5] = {0, 8, 17, 25, 34}; for (unsigned i = 0; i < 5; ++i) gfx_fill(16 + cut[i] * 6, 124, 1, 40, COL_FG);      /* the chop marks */
-        draw_text(30, 172, 3, "BY EPINERO", COL_FG, COL_BG); boot_cred = 1;
+    if (!boot_cred && t >= 13U * BOOT_STEP) {
+        while (boot_set < boot_step) { ++boot_set; boot_settle((unsigned)boot_set); }
+        static const uint8_t cut[5] = {0, 8, 16, 24, 32}; for (unsigned i = 0; i < 5; ++i) gfx_fill(7 + cut[i] * 7, 104, 1, 36, COL_FG);      /* the chop marks */
+        draw_text(90, 144, 1, "BY EPINERO", 0x8c4f, COL_BG); boot_cred = 1;
     }
 }
 
