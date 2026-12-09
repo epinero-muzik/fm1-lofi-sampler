@@ -609,7 +609,7 @@ static void key_release(unsigned k)
  * bars of a waveform (kick tall, snare middle, hat short). The kick and snare steps slam the eight pieces of the name in. The lettering is the 5x7 font smoothed
  * (EPX, twice), fattened, slanted, with a fire gradient, a white edge and a drop shadow. Then the credit. Any key or button skips it. ---- */
 enum { BOOT_STEP = 170, BOOT_END = 3400, BG_W = 29, BG_H = 41 };
-static uint8_t boot_done, boot_cred; static int8_t boot_step, boot_set; static uint32_t boot_ms;
+static uint8_t boot_done, boot_cred, boot_ph; static int8_t boot_step, boot_set; static uint32_t boot_ms;
 static const uint8_t boot_hit[16] = {2, 0, 1, 0, 2, 2, 1, 0, 2, 0, 1, 2, 2, 0, 1, 1};      /* 0 hat, 1 snare, 2 kick */
 static const uint8_t boot_item_at[8] = {0, 2, 4, 5, 6, 8, 10, 11};                          /* the steps (all kicks and snares) that bring in C H O P B O X, OS */
 static const uint16_t pad_idle[4] = {0x4061, 0x4120, 0x41e1, 0x4207}, pad_mid[4] = {0xa8a2, 0x9280, 0x93e2, 0x8c4f}, pad_hot[4] = {0xe143, 0xfc60, 0xfea5, 0xf75a};
@@ -643,6 +643,11 @@ static void boot_item(unsigned k, unsigned oy, int flash)
     else { boot_glyph(90, 58, 'O', oy, flash, 1); boot_glyph(120, 58, 'S', oy, flash, 1); }
 }
 static void boot_pad(unsigned s, uint16_t col) { gfx_fill(11 + (s & 3) * 56, 156 + (s >> 2) * 18, 50, 14, col); }
+static uint16_t boot_lite(uint16_t c) { unsigned r = (c >> 11 & 31U), g = c >> 5 & 63U, b = c & 31U; r = (r + 31U) / 2U; g = (g + 63U) / 2U; b = (b + 31U) / 2U; return (uint16_t)(r << 11 | g << 5 | b); }
+static void boot_press(unsigned s)       /* the hit: the pad dips (smaller, lit white-hot), then springs back to its colour and settles */
+{
+    unsigned x = 11 + (s & 3) * 56, y = 156 + (s >> 2) * 18; gfx_fill(x, y, 50, 14, COL_BG); gfx_fill(x + 3, y + 2, 44, 10, boot_lite(pad_hot[s >> 2]));
+}
 static void boot_settle(unsigned s)
 {
     boot_pad(s, pad_mid[s >> 2]);
@@ -655,14 +660,16 @@ static void boot_anim(uint32_t now)
     while (boot_step < step) {
         if (boot_step >= 0 && boot_set < boot_step) { boot_settle((unsigned)boot_step); boot_set = boot_step; }
         unsigned n = (unsigned)++boot_step, hit = boot_hit[n];
-        boot_pad(n, pad_hot[n >> 2]);
+        boot_press(n); boot_ph = 0;
         for (unsigned k = 0; k < 8; ++k) if (boot_item_at[k] == n) boot_item(k, 0, 1);       /* the slam: the piece jumps in white */
         for (unsigned i = 2 * n; i < 2 * n + 2; ++i) { unsigned base = hit == 2 ? 30 : hit == 1 ? 22 : 10, h = base * (60 + (i * 37u + 11u) % 23u * 40u / 22u) / 100u; if (h < 3) h = 3;
             gfx_fill(8 + i * 7, 122 - h / 2, 5, h, hit == 2 ? 0xfc60 : hit == 1 ? 0xf75a : 0x6b4d); }
     }
-    if (boot_step >= 0 && boot_set < boot_step && t - (uint32_t)boot_step * BOOT_STEP >= 90U) { boot_settle((unsigned)boot_step); boot_set = boot_step; }
+    if (boot_step >= 0) { uint32_t dt = t - (uint32_t)boot_step * BOOT_STEP;
+        if (boot_ph == 0 && dt >= 50U) { boot_pad((unsigned)boot_step, pad_hot[boot_step >> 2]); boot_ph = 1; }
+        if (boot_ph < 2 && dt >= 110U) { boot_settle((unsigned)boot_step); boot_set = boot_step; boot_ph = 2; } }
     if (!boot_cred && t >= 13U * BOOT_STEP) {
-        while (boot_set < boot_step) { ++boot_set; boot_settle((unsigned)boot_set); }
+        while (boot_set < boot_step) { ++boot_set; boot_settle((unsigned)boot_set); } boot_ph = 2;
         static const uint8_t cut[5] = {0, 8, 16, 24, 32}; for (unsigned i = 0; i < 5; ++i) gfx_fill(7 + cut[i] * 7, 104, 1, 36, COL_FG);      /* the chop marks */
         draw_text(90, 144, 1, "BY EPINERO", 0x8c4f, COL_BG); boot_cred = 1;
     }
@@ -670,7 +677,7 @@ static void boot_anim(uint32_t now)
 
 void groove_screen_init(void)
 {
-    boot_done = 0; boot_cred = 0; boot_step = -1; boot_set = -1; boot_ms = fm1_millis();
+    boot_done = 0; boot_cred = 0; boot_step = -1; boot_set = -1; boot_ph = 2; boot_ms = fm1_millis();
     down_keys = 0; led_have = 0; led_force = 1; bank = 0; az = 0; page = PG_HOME; dirty = 3; flash_ready = 0; bound_seen = 0; upload_active = 0; reply_len = 0; unsaved = 0; fx_sel = 0; wave_slot = -1; hdr_key_valid = 0; msg_until = 0;
     rx_head = rx_tail = 0; mq_w = mq_r = 0; rx_frames = rx_dropped = 0;
     for (unsigned i = 0; i < QN; ++i) rxq[i].length = 0;
