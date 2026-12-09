@@ -14,6 +14,9 @@
 enum { EV_ON = 1, EV_OFF, EV_ALLOFF, EV_AON, EV_AOFF, EV_ARELEASE, EV_ZCUT, EV_SEQ = 16 };   /* SEQ commands: type EV_SEQ + n, slot/key/vel/pitch carry the argument */
 #define STUT_MAX 3072           /* stutter slice: half rate stereo, at most 3072 frames (0.14 s), 12 KB. RAM is tight: the heap of the Bluetooth/USB stack is what is left after our statics */
 typedef struct { uint8_t type, slot, key, vel; int32_t pitch_q8; } event_t;   /* pitch: 1/48 octave steps x 256 relative to the sample */
+static struct { int8_t slot; uint8_t n; uint32_t s[LE_CHOPS], e[LE_CHOPS]; } ch = { -1, 0, {0}, {0} };     /* the chop table, see le_chop_* */
+#define CHOP_MIN_FRAMES 32
+static FM1_AUDIO_CODE int chop_is(unsigned slot) { return ch.n && (int)slot == ch.slot; }
 typedef struct {
     uint8_t active, released, fast, oneshot, loop, rev, key, vel, stage; uint16_t slot;
     const uint8_t *data; uint32_t frames, nsb, start, end, loop_start, loop_end, d;      /* d = samples decoded so far (forward) */
@@ -47,6 +50,8 @@ static struct {
     sev_t ev[LS_PATTERNS][LS_MAX_EVENTS];
     uint32_t tick, abs, acc, loop_ticks, count_tick, step_q16, tpb; uint8_t pass_id;   /* abs: ticks since the transport started; every pattern plays at abs % its length, so patterns stay in step */
     int8_t off_shift[256]; uint16_t on_tick[256]; uint8_t held[256]; uint8_t open_[256]; uint8_t freemode, armed; int click_pos; uint8_t click_accent;
+    /* song mode: a chain of (pattern, repeats). song_on = PLAY from stop runs the chain; song_run = it is running now */
+    uint8_t sg_pat[LS_SONG_MAX], sg_rep[LS_SONG_MAX]; volatile uint8_t song_len, song_on, song_run, song_pos, song_left;
 } q;
 static struct { uint8_t n, notes[8]; int pos, dirv; uint32_t acc, tick, rnd; int cur; int off_in; } ar;
 /* 2^(i/48) in Q16 */
@@ -67,7 +72,7 @@ static FM1_AUDIO_CODE uint32_t exp2_q8(int32_t p)
 }
 static FM1_AUDIO_CODE int32_t clampi(int32_t x, int32_t lo, int32_t hi) { return x < lo ? lo : x > hi ? hi : x; }
 static FM1_AUDIO_CODE int32_t sat16(int32_t x) { return x > 32767 ? 32767 : x < -32768 ? -32768 : x; }
-static void seq_calc(void);
+static FM1_AUDIO_CODE void seq_calc(void);
 void le_set_speed(int s) { s = clampi(s, -192, 48); g.speed_steps = s; g.speed_q16 = (int32_t)exp2_q16(s); }
 int le_get_speed(void) { return g.speed_steps; }
 void le_set_bend(int x100) { g.bend_q16 = (int32_t)exp2_q16(x100 * 4 / 100); }   /* semitone = 4 steps of 1/48 */
@@ -97,7 +102,7 @@ static void tables_init(void)
 }
 void le_init(void)
 {
-    memset(&g, 0, sizeof g); memset(&q, 0, sizeof q); memset(&ar, 0, sizeof ar); ar.rnd = 12345; ar.cur = -1;
+    memset(&g, 0, sizeof g); memset(&q, 0, sizeof q); memset(&ar, 0, sizeof ar); ar.rnd = 12345; ar.cur = -1; ch.slot = -1; ch.n = 0;
     q.freemode = 1; q.bpm = 140; q.quant = 2; q.metro = 1; q.countin = 1; q.beats = 4; for (unsigned p = 0; p < LS_PATTERNS; p++) q.bars[p] = 2;
     g.scale = 4; g.scale_root = 0;                      /* C minor until a pack says otherwise */
     g.punch_speed_q16 = 65536; g.gate_g = 32768; seq_calc(); tables_init(); fx_defaults(); le_set_speed(0); le_set_bend(0); le_set_level(100);
@@ -115,7 +120,8 @@ static void ev_push(const event_t *e)
 int le_bind(const uint8_t *pack, uint32_t bytes)
 {
     g.bound = 0; g.ev_r = g.ev_w;
-    memset(g.v, 0, sizeof g.v); q.state = LS_STOP; memset((void *)q.count, 0, sizeof q.count); memset(q.held, 0, sizeof q.held); ar.n = 0; ar.cur = -1; g.punch = 0;
+    ch.slot = -1; ch.n = 0;
+    memset(g.v, 0, sizeof g.v); q.state = LS_STOP; q.song_len = 0; q.song_on = 0; q.song_run = 0; memset((void *)q.count, 0, sizeof q.count); memset(q.held, 0, sizeof q.held); ar.n = 0; ar.cur = -1; g.punch = 0;
     if (!pack) return 0;
     if (lfp_parse(pack, bytes, &g.info)) return -1;
     for (unsigned i = 0; i < LFP_SLOTS; i++) le_zone_defaults(i);
@@ -141,13 +147,15 @@ static FM1_AUDIO_CODE unsigned key_semis(unsigned i)             /* semitones ab
     for (unsigned a = 1; a < n; a++) { uint8_t v = r[a]; unsigned j = a; while (j && r[j - 1] > v) { r[j] = r[j - 1]; j--; } r[j] = v; }      /* sorted from F upwards */
     return 12 * (i / n) + r[i % n];
 }
+/* ---- chop (JJ OS style): one melodic zone is cut into regions; key i of the zone plays region i at the sample's own pitch, like a kit.
+ * The control side edits the table, the audio side reads it when a note starts. Keys beyond the last region stay silent. ---- */
 /* pitch of an event in 1/48 octave x 256: the semitone offset of the key + the fine tune (cents) of the sample */
 static FM1_AUDIO_CODE int32_t ev_pitch(unsigned slot, unsigned note);
 FM1_AUDIO_CODE int le_pitch_offset(unsigned slot, unsigned note)
 {
     if (!g.bound || slot >= g.info.n_slots) return 0;
     const lfp_slot_t *s = &g.info.slot[slot];
-    if (s->lo == s->hi) return 0;                                   /* one key: a kit hit plays at its own pitch */
+    if (s->lo == s->hi || chop_is(slot)) return 0;                  /* one key: a kit hit plays at its own pitch; so does every key of a chopped zone */
     const int octs = 12 * g.zone[slot].oct;                           /* the base octave of the melodic sample (HOME) */
     unsigned i = note >= s->lo ? note - s->lo : 0;
     int shift = (((int)KB_FIRST_PC - (int)(s->root % 12) + 6) % 12 + 12) % 12 - 6;     /* root = the pitch class of the sample: the F nearest to it */
@@ -223,6 +231,7 @@ static FM1_AUDIO_CODE void start_voice(voice_t *v, const event_t *e)
     v->oneshot = (s->flags & 4) != 0; v->loop = (s->flags & 1) && s->loop_end != LFP_NO_LOOP; v->rev = z->rev && !v->loop;
     v->data = g.pack + s->offset; v->frames = s->frames; v->nsb = (s->frames + LOFI_SUPER - 1) / LOFI_SUPER; v->loop_start = s->loop_start; v->loop_end = s->loop_end;
     v->start = z->start < s->frames ? z->start : 0; v->end = z->end && z->end <= s->frames ? z->end : s->frames; if (v->end <= v->start + 8) { v->start = 0; v->end = s->frames; }
+    if (chop_is(e->slot)) { unsigned ci = e->key >= s->lo ? (unsigned)e->key - s->lo : 0; if (ci < ch.n) { v->start = ch.s[ci]; v->end = ch.e[ci]; } }     /* the key's region */
     v->pitch_q8 = v->target_q8 = e->pitch_q8; v->glide_q8 = 0; v->fast = 0; v->env = 0; v->d = 0; v->rbase = -1;
     v->a_step = env_step(z->a); v->d_step = env_step(z->d); v->r_step = env_step(z->r); v->sus = (uint32_t)z->s * (16777216u / 127u);
     v->lfo_phase = 0; v->lfo_inc = (uint32_t)((exp2_q16((int32_t)(z->lfo_rate * 384 / 127)) / 10u) * 190u);       /* 0.1 .. 25 Hz per block of 128 frames */
@@ -238,6 +247,7 @@ static FM1_AUDIO_CODE void do_on(const event_t *e)
 {
     voice_t *pick = NULL; const lfp_slot_t *z = &g.info.slot[e->slot]; int legato = 0;
     if (g.zone[e->slot].mute) return;                                  /* a muted zone stays silent */
+    if (chop_is(e->slot) && (e->key < z->lo || e->key - z->lo >= ch.n)) return;     /* a key without a region is silent */
     if (z->choke) for (unsigned i = 0; i < LE_VOICES; i++) if (g.v[i].active && g.info.slot[g.v[i].slot].choke == z->choke) cut(&g.v[i]);     /* choke group: the open hat dies under the closed one */
     if (z->glide) for (unsigned i = 0; i < LE_VOICES; i++) {
         voice_t *v = &g.v[i];
@@ -284,7 +294,7 @@ static FM1_AUDIO_CODE int32_t hermite(int32_t y0, int32_t y1, int32_t y2, int32_
 /* ---------------- sequencer (runs in the audio interrupt, block accurate) ---------------- */
 enum { SC_PLAY = EV_SEQ, SC_STOP, SC_REC, SC_CLEAR, SC_UNDO, SC_SELECT, SC_BARS, SC_BPM, SC_QUANT, SC_METRO, SC_CLEARALL, SC_COPY, SC_BEATS, SC_FREEMODE };
 static FM1_AUDIO_CODE unsigned grid(void) { static FM1_AUDIO_DATA const uint8_t g_[4] = {1, 48, 24, 12}; return g_[q.quant & 3]; }
-static void seq_calc(void)
+static FM1_AUDIO_CODE void seq_calc(void)      /* in RAM: the song chain calls it from the audio interrupt at every pattern wrap, also while the flash is being written */
 {
     q.tpb = (uint32_t)q.beats * LS_TICKS_BEAT; q.loop_ticks = (uint32_t)q.bars[q.pattern] * q.tpb;
     q.step_q16 = (uint32_t)(((uint64_t)q.bpm * LS_TICKS_BEAT << 16) / (60ull * LE_OUT_RATE));       /* ticks per output frame, Q16 */
@@ -311,6 +321,11 @@ static FM1_AUDIO_CODE void seq_fire(unsigned tick)
 static FM1_AUDIO_CODE void seq_wrap(void)
 {
     sev_t *e = q.ev[q.pattern]; for (unsigned i = 0; i < q.count[q.pattern]; i++) e[i].fresh = 0;     /* what was just played in is part of the loop from now on */
+    if (!q.song_run || q.state != LS_PLAY || !q.song_len) return;      /* song mode: the chain only advances while playing (recording a pass loops the pattern) */
+    if (q.song_left > 1) { q.song_left--; return; }                    /* repeat the same step */
+    unsigned n = (unsigned)q.song_pos + 1; if (n >= q.song_len) n = 0;  /* the chain loops */
+    q.song_pos = (uint8_t)n; q.song_left = q.sg_rep[n];
+    if (q.sg_pat[n] != q.pattern) { seq_release_all(); q.pattern = q.sg_pat[n]; seq_calc(); }   /* tick is already 0: the next pattern starts from its first tick */
 }
 static FM1_AUDIO_CODE void seq_record(const event_t *e, int on)
 {
@@ -355,8 +370,10 @@ static FM1_AUDIO_CODE void seq_free_finish(void)     /* the free take ends: its 
 static FM1_AUDIO_CODE void seq_cmd(const event_t *e)
 {
     switch (e->type) {
-    case SC_PLAY: if (q.state == LS_STOP) { seq_calc(); q.state = LS_PLAY; q.tick = 0; q.abs = 0; q.acc = 0; } break;
-    case SC_STOP: if (q.state == LS_FREE) { seq_free_finish(); if (q.state == LS_PLAY) q.state = LS_STOP; break; } seq_close_open(); q.state = LS_STOP; seq_release_all(); break;
+    case SC_PLAY: if (q.state == LS_STOP) {
+            if (q.song_on && q.song_len) { q.song_run = 1; q.song_pos = 0; q.song_left = q.sg_rep[0]; q.pattern = q.sg_pat[0]; } else q.song_run = 0;     /* song mode: from the first step of the chain */
+            seq_calc(); q.state = LS_PLAY; q.tick = 0; q.abs = 0; q.acc = 0; } break;
+    case SC_STOP: q.song_run = 0; if (q.state == LS_FREE) { seq_free_finish(); if (q.state == LS_PLAY) q.state = LS_STOP; break; } seq_close_open(); q.state = LS_STOP; seq_release_all(); break;
     case SC_REC:
         if (e->key) {
             if (q.state == LS_STOP && q.freemode) { seq_calc(); q.pass_id++; q.count[q.pattern] = 0; memset(q.open_, 0, sizeof q.open_); q.loop_ticks = 60000; q.state = LS_FREE; q.armed = 1; q.tick = 0; q.abs = 0; q.acc = 0; }
@@ -370,7 +387,7 @@ static FM1_AUDIO_CODE void seq_cmd(const event_t *e)
     case SC_CLEARALL: if (q.state == LS_FREE) break; memset(q.open_, 0, sizeof q.open_); for (unsigned p = 0; p < LS_PATTERNS; p++) q.count[p] = 0; seq_release_all(); break;
     case SC_COPY: if (e->key < LS_PATTERNS && e->key != q.pattern) { unsigned to = e->key; memcpy(q.ev[to], q.ev[q.pattern], sizeof q.ev[to]); q.count[to] = q.count[q.pattern]; q.bars[to] = q.bars[q.pattern]; for (unsigned i = 0; i < q.count[to]; i++) q.ev[to][i].fresh = 0; } break;
     case SC_UNDO: { memset(q.open_, 0, sizeof q.open_); unsigned n = 0; sev_t *s = q.ev[q.pattern]; for (unsigned i = 0; i < q.count[q.pattern]; i++) if (s[i].pass != q.pass_id) s[n++] = s[i]; q.count[q.pattern] = (uint16_t)n; if (q.pass_id) q.pass_id--; seq_release_all(); } break;
-    case SC_SELECT: if (e->key < LS_PATTERNS && q.state != LS_FREE) { int was = q.state; seq_close_open(); if (was != LS_STOP) { seq_release_all(); if (was == LS_COUNTIN) q.state = LS_PLAY; } q.pattern = e->key; seq_calc(); if (was != LS_STOP) q.tick = q.abs % q.loop_ticks; } break;   /* keep the position on the shared clock */
+    case SC_SELECT: if (e->key < LS_PATTERNS && q.state != LS_FREE) { int was = q.state; q.song_run = 0; seq_close_open(); if (was != LS_STOP) { seq_release_all(); if (was == LS_COUNTIN) q.state = LS_PLAY; } q.pattern = e->key; seq_calc(); if (was != LS_STOP) q.tick = q.abs % q.loop_ticks; } break;   /* keep the position on the shared clock */
     case SC_BARS: if (q.state == LS_FREE) break; seq_close_open(); q.bars[q.pattern] = e->key; seq_calc(); { sev_t *s = q.ev[q.pattern]; unsigned n = 0; for (unsigned i = 0; i < q.count[q.pattern]; i++) if (s[i].tick < q.loop_ticks) s[n++] = s[i]; q.count[q.pattern] = (uint16_t)n; } q.tick = q.abs % q.loop_ticks; break;
     case SC_BEATS: if (e->key >= 2 && e->key <= 7 && q.state == LS_STOP) { for (unsigned p = 0; p < LS_PATTERNS; p++) q.count[p] = 0; q.beats = e->key; seq_calc(); } break;   /* a new measure invalidates the recorded loops */
     case SC_BPM: if (q.state == LS_FREE) break; q.bpm = (uint16_t)(e->key | e->vel << 8); seq_calc(); break;
@@ -465,8 +482,68 @@ void le_seq_status_get(struct le_seq_status *st)
 {
     st->state = q.state; st->pattern = q.pattern; st->bars = q.bars[q.pattern]; st->quant = q.quant; st->metro = q.metro; st->countin = q.countin; st->beats = q.beats; st->freemode = q.freemode; st->armed = q.armed;
     st->bpm = q.bpm; st->events = q.count[q.pattern]; st->tick = q.state == LS_COUNTIN ? q.count_tick : q.tick; st->loop_ticks = q.state == LS_COUNTIN ? q.tpb : q.loop_ticks;
+    st->song_on = q.song_on; st->song_run = q.song_run; st->song_pos = q.song_pos; st->song_len = q.song_len; st->song_left = q.song_left;
 }
 unsigned le_seq_pattern_count(unsigned p) { return p < LS_PATTERNS ? q.count[p] : 0; }
+/* ---- chop: control side ---- */
+int le_chop_lazy(unsigned slot, unsigned n)
+{
+    if (!g.bound || slot >= g.info.n_slots) return -1;
+    const lfp_slot_t *s = &g.info.slot[slot]; const le_zone_t *z = &g.zone[slot];
+    if (s->lo == s->hi) return -2;                                           /* a kit key has one key: nothing to spread regions over */
+    uint32_t b0 = z->start < s->frames ? z->start : 0, b1 = z->end && z->end <= s->frames ? z->end : s->frames;
+    if (b1 <= b0 + CHOP_MIN_FRAMES) { b0 = 0; b1 = s->frames; }
+    if (n < 1) n = 1; if (n > LE_CHOPS) n = LE_CHOPS; if (n > (unsigned)(s->hi - s->lo + 1)) n = (unsigned)(s->hi - s->lo + 1);
+    if ((b1 - b0) / CHOP_MIN_FRAMES < n) n = (b1 - b0) / CHOP_MIN_FRAMES; if (n < 1) return -3;
+    uint32_t len = b1 - b0; uint32_t ss[LE_CHOPS], ee[LE_CHOPS];
+    for (unsigned i = 0; i < n; i++) { ss[i] = b0 + (uint32_t)((uint64_t)len * i / n); ee[i] = b0 + (uint32_t)((uint64_t)len * (i + 1) / n); }
+    if (ch.slot >= 0 && (unsigned)ch.slot != slot) le_zone_cut((unsigned)ch.slot);
+    ch.n = 0; for (unsigned i = 0; i < n; i++) { ch.s[i] = ss[i]; ch.e[i] = ee[i]; } ch.slot = (int8_t)slot; ch.n = (uint8_t)n;      /* n last: the audio side sees a whole table */
+    le_zone_cut(slot); return (int)n;
+}
+void le_chop_off(void) { if (ch.slot >= 0) le_zone_cut((unsigned)ch.slot); ch.n = 0; ch.slot = -1; }
+int le_chop_slot(void) { return ch.n ? ch.slot : -1; }
+unsigned le_chop_count(void) { return ch.n; }
+int le_chop_get(unsigned idx, uint32_t *s, uint32_t *e) { if (idx >= ch.n) return -1; if (s) *s = ch.s[idx]; if (e) *e = ch.e[idx]; return 0; }
+int32_t le_chop_step(unsigned idx, int fine)      /* frames per knob detent: a region is crossed in about 64 coarse or 2048 fine detents */
+{
+    uint32_t len = idx < ch.n ? ch.e[idx] - ch.s[idx] : 0, v = fine ? len / 2048u : len / 64u;
+    if (!fine && v < 16) v = 16; return v < 1 ? 1 : (int32_t)v;
+}
+int le_chop_nudge(unsigned idx, int end, int32_t delta)       /* end 0: move the start, 1: the end; clamped so the region keeps at least CHOP_MIN_FRAMES */
+{
+    if (idx >= ch.n) return -1; const uint32_t frames = g.info.slot[ch.slot].frames;
+    if (end) { int64_t v = (int64_t)ch.e[idx] + delta, lo = (int64_t)ch.s[idx] + CHOP_MIN_FRAMES; if (v < lo) v = lo; if (v > frames) v = frames; ch.e[idx] = (uint32_t)v; }
+    else { int64_t v = (int64_t)ch.s[idx] + delta, hi = (int64_t)ch.e[idx] - CHOP_MIN_FRAMES; if (v < 0) v = 0; if (v > hi) v = hi; ch.s[idx] = (uint32_t)v; }
+    return 0;
+}
+/* ---- song mode: control side. The chain is only edited while it is not running (the audio side reads it at every pattern wrap) ---- */
+void le_song_set_on(unsigned on) { if (!q.song_run) q.song_on = on ? 1 : 0; }
+int le_song_append(unsigned pattern, unsigned repeats)
+{
+    if (q.song_run || q.song_len >= LS_SONG_MAX || pattern >= LS_PATTERNS) return -1;
+    if (repeats < 1) repeats = 1; if (repeats > 99) repeats = 99;
+    q.sg_pat[q.song_len] = (uint8_t)pattern; q.sg_rep[q.song_len] = (uint8_t)repeats; q.song_len++; return 0;
+}
+int le_song_remove(unsigned index)
+{
+    if (q.song_run || index >= q.song_len) return -1;
+    for (unsigned i = index; i + 1u < q.song_len; i++) { q.sg_pat[i] = q.sg_pat[i + 1]; q.sg_rep[i] = q.sg_rep[i + 1]; }
+    q.song_len--; return 0;
+}
+int le_song_set(unsigned index, unsigned pattern, unsigned repeats)
+{
+    if (q.song_run || index >= q.song_len || pattern >= LS_PATTERNS) return -1;
+    if (repeats < 1) repeats = 1; if (repeats > 99) repeats = 99;
+    q.sg_pat[index] = (uint8_t)pattern; q.sg_rep[index] = (uint8_t)repeats; return 0;
+}
+void le_song_clear(void) { if (!q.song_run) q.song_len = 0; }
+unsigned le_song_len(void) { return q.song_len; }
+int le_song_get(unsigned index, unsigned *pattern, unsigned *repeats)
+{
+    if (index >= q.song_len) return -1;
+    if (pattern) *pattern = q.sg_pat[index]; if (repeats) *repeats = q.sg_rep[index]; return 0;
+}
 unsigned le_seq_events(unsigned p, struct le_seq_event *out, unsigned max)
 {
     if (p >= LS_PATTERNS) return 0; unsigned n = q.count[p] < max ? q.count[p] : max;
@@ -483,6 +560,11 @@ unsigned le_seq_export(uint8_t *b, unsigned cap)
         b[o++] = q.bars[p]; b[o++] = (uint8_t)n; b[o++] = (uint8_t)(n >> 8);
         for (unsigned i = 0; i < n; i++) { const sev_t *e = &q.ev[p][i]; b[o++] = (uint8_t)e->tick; b[o++] = (uint8_t)(e->tick >> 8); b[o++] = e->note; b[o++] = (uint8_t)((e->vel & 127) | e->on << 7); b[o++] = 0; }
     }
+    /* trailer (v0.10): 'S' 'G', song mode on, length, then (pattern, repeats) per step. An older firmware stops reading after the patterns and ignores it. */
+    if (o + 4 + 2u * q.song_len <= cap) {
+        b[o++] = 'S'; b[o++] = 'G'; b[o++] = q.song_on; b[o++] = q.song_len;
+        for (unsigned i = 0; i < q.song_len; i++) { b[o++] = q.sg_pat[i]; b[o++] = q.sg_rep[i]; }
+    }
     return o;
 }
 int le_seq_import(const uint8_t *b, unsigned n)
@@ -491,7 +573,14 @@ int le_seq_import(const uint8_t *b, unsigned n)
     unsigned o = 10; uint16_t cnt[LS_PATTERNS]; uint8_t bars[LS_PATTERNS];
     unsigned pos = o; for (unsigned p = 0; p < LS_PATTERNS; p++) { if (pos + 3 > n) return -2; bars[p] = b[pos]; cnt[p] = (uint16_t)(b[pos + 1] | b[pos + 2] << 8); if (cnt[p] > LS_MAX_EVENTS || (bars[p] != 1 && bars[p] != 2 && bars[p] != 4 && bars[p] != 8)) return -3; pos += 3 + cnt[p] * 5; if (pos > n) return -2; }
     if (b[9] < 2 || b[9] > 7) return -4;
-    q.state = LS_STOP; q.bpm = (uint16_t)(b[4] | b[5] << 8); q.quant = b[6] & 3; q.metro = b[7] & 1; q.countin = b[8] & 1; q.beats = b[9]; if (q.bpm < 40 || q.bpm > 240) q.bpm = 140;
+    unsigned sg_on = 0, sg_len = 0; uint8_t sg_pat[LS_SONG_MAX], sg_rep[LS_SONG_MAX];     /* the song trailer; no trailer (a save of an older firmware) = no song */
+    if (pos + 4 <= n && b[pos] == 'S' && b[pos + 1] == 'G') {
+        sg_on = b[pos + 2] ? 1u : 0u; sg_len = b[pos + 3];
+        if (sg_len > LS_SONG_MAX || pos + 4 + 2 * sg_len > n) return -5;
+        for (unsigned i = 0; i < sg_len; i++) { sg_pat[i] = b[pos + 4 + 2 * i]; sg_rep[i] = b[pos + 5 + 2 * i]; if (sg_pat[i] >= LS_PATTERNS || sg_rep[i] < 1 || sg_rep[i] > 99) return -6; }
+    }
+    q.state = LS_STOP; q.song_run = 0; q.song_on = (uint8_t)sg_on; q.song_len = (uint8_t)sg_len; for (unsigned i = 0; i < sg_len; i++) { q.sg_pat[i] = sg_pat[i]; q.sg_rep[i] = sg_rep[i]; }
+    q.bpm = (uint16_t)(b[4] | b[5] << 8); q.quant = b[6] & 3; q.metro = b[7] & 1; q.countin = b[8] & 1; q.beats = b[9]; if (q.bpm < 40 || q.bpm > 240) q.bpm = 140;
     pos = o;
     for (unsigned p = 0; p < LS_PATTERNS; p++) { q.bars[p] = bars[p]; q.count[p] = cnt[p]; pos += 3; for (unsigned i = 0; i < cnt[p]; i++, pos += 5) { sev_t *e = &q.ev[p][i]; e->tick = (uint16_t)(b[pos] | b[pos + 1] << 8); e->note = b[pos + 2]; e->vel = b[pos + 3] & 127; e->on = b[pos + 3] >> 7; e->fresh = 0; e->pass = 0; } }
     q.pattern = 0; seq_calc(); return 0;
@@ -678,6 +767,10 @@ unsigned le_settings_export(uint8_t *b, unsigned cap)
     }
     for (unsigned f = 0; f < FX_COUNT; f++) for (unsigned k = 0; k < 4; k++) b[o++] = g.fx[f][k];
     b[o++] = g.arp.on; b[o++] = g.arp.rate; b[o++] = g.arp.dir; b[o++] = g.arp.range; b[o++] = g.arp.gate; b[o++] = (uint8_t)le_get_level(); b[o++] = g.scale; b[o++] = g.scale_root;
+    if (ch.n && o + 4 + 8u * ch.n <= cap) {                       /* trailer: 'C' 'H', slot, n, then start / end of every region; an older firmware ignores it */
+        b[o++] = 'C'; b[o++] = 'H'; b[o++] = (uint8_t)ch.slot; b[o++] = ch.n;
+        for (unsigned i = 0; i < ch.n; i++) { for (unsigned k = 0; k < 4; k++) b[o++] = (uint8_t)(ch.s[i] >> (8 * k)); for (unsigned k = 0; k < 4; k++) b[o++] = (uint8_t)(ch.e[i] >> (8 * k)); }
+    }
     return o;
 }
 int le_settings_import(const uint8_t *b, unsigned len)
@@ -693,5 +786,12 @@ int le_settings_import(const uint8_t *b, unsigned len)
     }
     for (unsigned f = 0; f < FX_COUNT; f++) for (unsigned k = 0; k < 4; k++) g.fx[f][k] = b[o++] & 127;
     g.arp.on = b[o++] & 1; g.arp.rate = b[o++] & 3; g.arp.dir = b[o++] & 3; g.arp.range = b[o] < 1 || b[o] > 4 ? 2 : b[o]; o++; g.arp.gate = b[o] < 5 || b[o] > 100 ? 60 : b[o]; o++;
-    le_set_level(b[o++]); le_set_scale(b[o] > 7 ? 0 : b[o], b[o + 1] % 12); return 0;
+    le_set_level(b[o++]); le_set_scale(b[o] > 7 ? 0 : b[o], b[o + 1] % 12); o += 2;
+    ch.n = 0; ch.slot = -1;
+    if (len >= o + 4 && b[o] == 'C' && b[o + 1] == 'H' && b[o + 2] < g.info.n_slots && b[o + 3] >= 1 && b[o + 3] <= LE_CHOPS && len >= o + 4 + 8u * b[o + 3]) {     /* chop trailer; a bad one is dropped, the rest of the settings stand */
+        const unsigned sl = b[o + 2], cn = b[o + 3]; const uint32_t frames = g.info.slot[sl].frames; uint32_t ss[LE_CHOPS], ee[LE_CHOPS]; unsigned ok = g.info.slot[sl].lo != g.info.slot[sl].hi && cn <= (unsigned)(g.info.slot[sl].hi - g.info.slot[sl].lo + 1), p = o + 4;
+        for (unsigned i = 0; i < cn; i++) { ss[i] = ee[i] = 0; for (unsigned k = 0; k < 4; k++) ss[i] |= (uint32_t)b[p++] << (8 * k); for (unsigned k = 0; k < 4; k++) ee[i] |= (uint32_t)b[p++] << (8 * k); if (ee[i] > frames || ss[i] + CHOP_MIN_FRAMES > ee[i]) ok = 0; }
+        if (ok) { for (unsigned i = 0; i < cn; i++) { ch.s[i] = ss[i]; ch.e[i] = ee[i]; } ch.slot = (int8_t)sl; ch.n = (uint8_t)cn; }
+    }
+    return 0;
 }

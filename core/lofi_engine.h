@@ -41,6 +41,16 @@ typedef struct {
     uint32_t start, end;                     /* frames; end 0 = to the end of the sample */
 } le_zone_t;
 le_zone_t *le_zone(unsigned slot);
+/* ---- chop (JJ OS style): one melodic zone cut into up to LE_CHOPS regions. Key i of the zone plays region i at the sample's own pitch (like a kit);
+ * keys past the last region are silent. Saved with the zone settings. ---- */
+enum { LE_CHOPS = 16 };
+int  le_chop_lazy(unsigned slot, unsigned n);     /* n equal regions over the zone's start..end (the whole sample if untrimmed): returns the count, or < 0 (not melodic, no pack, too short) */
+void le_chop_off(void);
+int  le_chop_slot(void);                          /* the chopped zone, -1 = none */
+unsigned le_chop_count(void);
+int  le_chop_get(unsigned idx, uint32_t *start, uint32_t *end);
+int  le_chop_nudge(unsigned idx, int end, int32_t delta);     /* end 0 = move the start, 1 = the end; keeps >= 32 frames and stays inside the sample */
+int32_t le_chop_step(unsigned idx, int fine);     /* frames per knob detent for this region */
 void le_zone_defaults(unsigned slot);
 void le_zone_cut(unsigned slot);        /* silence the voices of a zone now (after muting it) */
 enum { FX_REVERB, FX_DELAY, FX_CRUSH, FX_FILTER, FX_COUNT };
@@ -58,8 +68,18 @@ void le_arp_release(void);
 
 /* ---- sequencer: live loop recorder. 96 ticks per beat, up to 8 patterns of 1/2/4/8 bars, overdub, quantize, metronome ---- */
 enum { LS_STOP, LS_COUNTIN, LS_PLAY, LS_REC, LS_FREE };   /* LS_FREE: free first take (armed until the first note), its length sets bars and BPM */
-enum { LS_PATTERNS = 8, LS_MAX_EVENTS = 160, LS_TICKS_BEAT = 96 };
-struct le_seq_status { uint8_t state, pattern, bars, quant, metro, countin, beats, freemode, armed; uint16_t bpm, events; uint32_t tick, loop_ticks; };
+enum { LS_PATTERNS = 8, LS_MAX_EVENTS = 160, LS_TICKS_BEAT = 96, LS_SONG_MAX = 32 };
+struct le_seq_status { uint8_t state, pattern, bars, quant, metro, countin, beats, freemode, armed; uint16_t bpm, events; uint32_t tick, loop_ticks;
+                       uint8_t song_on, song_run, song_pos, song_len, song_left; };
+/* song mode (JJ OS style): a chain of (pattern, repeats). With song on, PLAY from stop runs the chain from step 1 and loops it; STOP or picking a pattern ends it.
+ * Edits are refused (-1) while the chain is running. */
+void le_song_set_on(unsigned on);
+int  le_song_append(unsigned pattern, unsigned repeats);
+int  le_song_remove(unsigned index);
+int  le_song_set(unsigned index, unsigned pattern, unsigned repeats);
+void le_song_clear(void);
+unsigned le_song_len(void);
+int  le_song_get(unsigned index, unsigned *pattern, unsigned *repeats);
 struct le_seq_event { uint16_t tick; uint8_t note, vel, on; };
 void le_seq_play(void);                 /* from stop: play the selected pattern from its start */
 void le_seq_stop(void);                 /* stop and release the sequenced notes */
