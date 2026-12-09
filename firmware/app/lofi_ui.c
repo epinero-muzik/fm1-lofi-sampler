@@ -605,8 +605,40 @@ static void key_release(unsigned k)
     key_act[k] = 0; down_keys &= ~(1UL << k);
 }
 
+/* ---- CHOPBOX OS start-up: a boom-bap bar. Eight steps (kick hat snare hat kick kick snare hat); each hit slams one piece of the name in, lights its pad and
+ * chops one slice of a waveform. Then the credit. Any key or button skips it. About 3 s. ---- */
+enum { BOOT_STEP = 260, BOOT_NB = 34, BOOT_END = 3000 };
+static uint8_t boot_done, boot_cred; static int8_t boot_step, boot_set; static uint32_t boot_ms;
+static const uint8_t boot_hit[8] = {2, 0, 1, 0, 2, 2, 1, 0};                 /* 0 hat, 1 snare, 2 kick */
+static uint16_t boot_col(unsigned s) { return boot_hit[s] == 2 ? COL_ACC : boot_hit[s] == 1 ? COL_FG : COL_DIM; }
+static void boot_item(unsigned s, unsigned dy, uint16_t col)
+{
+    unsigned x = s < 7 ? 36 + s * 24 : 96, y = s < 7 ? 40 : 84, w = s < 7 ? 24 : 48; char t[3] = {0, 0, 0};
+    if (s < 7) t[0] = "CHOPBOX"[s]; else { t[0] = 'O'; t[1] = 'S'; }
+    gfx_fill(x, y - 8, w, 40, COL_BG); draw_text(x, y - dy, 4, t, col, COL_BG);
+}
+static void boot_pad(unsigned s, uint16_t col) { gfx_fill(8 + s * 28, 204, 24, 22, col); }
+static void boot_settle(unsigned s) { boot_item(s, 0, s < 7 ? COL_ACC : COL_FG); boot_pad(s, COL_BAR + 0x2104); }
+static void boot_anim(uint32_t now)
+{
+    uint32_t t = now - boot_ms; int step = (int)(t / BOOT_STEP); if (step > 7) step = 7;
+    while (boot_step < step) {
+        if (boot_step >= 0 && boot_set < boot_step) { boot_settle((unsigned)boot_step); boot_set = boot_step; }
+        unsigned n = (unsigned)++boot_step;
+        boot_item(n, 8, COL_FG); boot_pad(n, boot_col(n));                      /* the slam: the piece jumps in white, its pad lights */
+        for (unsigned i = n * BOOT_NB / 8; i < (n + 1) * BOOT_NB / 8; ++i) { unsigned h = 4 + ((i * 37u + 11u) % 23u) * 28u / 22u; gfx_fill(18 + i * 6, 144 - h / 2, 4, h, boot_col(n)); }
+    }
+    if (boot_step >= 0 && boot_set < boot_step && t - (uint32_t)boot_step * BOOT_STEP >= 90U) { boot_settle((unsigned)boot_step); boot_set = boot_step; }
+    if (!boot_cred && t >= 8U * BOOT_STEP + 60U) {
+        if (boot_set < 7) { boot_settle(7); boot_set = 7; }
+        static const uint8_t cut[5] = {0, 8, 17, 25, 34}; for (unsigned i = 0; i < 5; ++i) gfx_fill(16 + cut[i] * 6, 124, 1, 40, COL_FG);      /* the chop marks */
+        draw_text(30, 172, 3, "BY EPINERO", COL_FG, COL_BG); boot_cred = 1;
+    }
+}
+
 void groove_screen_init(void)
 {
+    boot_done = 0; boot_cred = 0; boot_step = -1; boot_set = -1; boot_ms = fm1_millis();
     down_keys = 0; led_have = 0; led_force = 1; bank = 0; az = 0; page = PG_HOME; dirty = 3; flash_ready = 0; bound_seen = 0; upload_active = 0; reply_len = 0; unsaved = 0; fx_sel = 0; wave_slot = -1; hdr_key_valid = 0; msg_until = 0;
     rx_head = rx_tail = 0; mq_w = mq_r = 0; rx_frames = rx_dropped = 0;
     for (unsigned i = 0; i < QN; ++i) rxq[i].length = 0;
@@ -616,7 +648,6 @@ void groove_screen_init(void)
     for (unsigned key = 0; key < 41; ++key) fm1_led_set(key, 0);
     fm1_screen_init(); gfx_reset();
     gfx_fill(0, 0, FM1_SCREEN_WIDTH, FM1_SCREEN_HEIGHT, COL_BG);
-    draw_text(57, 92, 3, "CHOPBOX", COL_ACC, COL_BG); draw_text(105, 122, 2, "OS", COL_FG, COL_BG);
 }
 
 void groove_screen_control(void)
@@ -638,6 +669,11 @@ void groove_screen_control(void)
     }
     if (upload_active) {                         /* the transfer screen replaces the instrument while data is coming in */
         if (now - upload_draw > 300U) { upload_draw = now; draw_upload(); }
+        gfx_flush(150); prevb = c.buttons; return;
+    }
+    if (!boot_done) {
+        if (c.buttons || c.keys || now - boot_ms >= BOOT_END) { boot_done = 1; dirty = 3; gfx_reset(); hdr_key_valid = 0; gfx_fill(0, 0, FM1_SCREEN_WIDTH, FM1_SCREEN_HEIGHT, COL_BG); }
+        else boot_anim(now);
         gfx_flush(150); prevb = c.buttons; return;
     }
     wave_step();

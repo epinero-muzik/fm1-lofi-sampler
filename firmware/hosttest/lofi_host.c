@@ -49,7 +49,7 @@ static int led_buttons_on(void) { int n = 0; for (int i = 2; i <= 11; i++) n += 
 static void shot(const char *name) { tick(60); char p[64]; snprintf(p, sizeof p, "shot_%s.ppm", name); ppm(p); }
 int main(int argc, char **argv) {
     FILE *f = fopen(argv[1], "rb"); fseek(f, 0, SEEK_END); long bytes = ftell(f); fseek(f, 0, SEEK_SET); uint8_t *img = malloc(bytes); if (fread(img, 1, bytes, f) != (size_t)bytes) return 2; fclose(f);
-    groove_screen_init(); tick(40); ppm("shot_nopack.ppm");
+    groove_screen_init(); tick(6); ppm("shot_boot1.ppm"); tick(12); ppm("shot_boot2.ppm"); tick(30); ppm("shot_boot3.ppm"); tick(40); ppm("shot_boot4.ppm"); tick(40); CHECK(boot_done, "the start-up animation ends by itself"); ppm("shot_nopack.ppm");
     lf_sender_t s = {sender_link, 0, 0, 0, 0, 0}; int rc = lf_send_pack(&s, img, (uint32_t)bytes); CHECK(rc == 0 && dev.state == LF_PACK, "upload through the firmware glue (rc %d, %u blocks)", rc, s.sent_blocks);
     ms += 3000; tick(60); le_seq_status_get(&(struct le_seq_status){0}); { struct le_seq_status s0; le_seq_status_get(&s0); CHECK(s0.bpm == 140 && le_get_scale() == 4 && le_get_scale_root() == 0, "defaults: %u bpm, scale %s %u", s0.bpm, le_scale_name(le_get_scale()), le_get_scale_root()); CHECK(le_zone(0)->r >= 105, "default release index %u (about 1 s)", le_zone(0)->r); }
     shot("home"); CHECK(page == PG_HOME && led[8] && led_buttons_on() == 1, "HOME page, only the HOME button lit (page %d, led8 %d, count %d)", page, led[8], led_buttons_on());
@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
     press_btn(12); le_seq_status_get(&st); CHECK(st.state == LS_PLAY, "PLAY starts the loop"); press_btn(13); le_seq_status_get(&st); CHECK(st.state == LS_REC, "REC punches in"); press_btn(13); le_seq_status_get(&st); CHECK(st.state == LS_PLAY, "REC again leaves recording"); press_btn(12);
     /* SAVE + reboot */
     press_btn(9); turn(2, 1); tick(80); shot("save"); CHECK(!unsaved, "SAVE page: SAVE wrote the flash");
-    groove_screen_init(); tick(5); { struct le_seq_status s2; tick(5); le_seq_status_get(&s2); (void)s2; }
+    groove_screen_init(); ms += 4000; tick(6); { struct le_seq_status s2; tick(5); le_seq_status_get(&s2); (void)s2; }
     tick(5); le_seq_select(2); tick(2); le_seq_status_get(&st);
     CHECK(st.events >= 8 && le_zone(9)->start > 0 && le_zone(0)->a == 40 && le_zone(9)->rev == 1, "after a power cycle: pattern C has %u events, settings of the zones are back (start %u, attack %u)", st.events, le_zone(9)->start, le_zone(0)->a);
     { /* piano roll: repeated notes must be short bars, not one note as long as the loop */
