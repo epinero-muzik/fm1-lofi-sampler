@@ -153,6 +153,18 @@ jobs:
         with:
           name: build-report
           path: report
+      - name: Build the browser flasher page (CHOPBOX OS inside)
+        shell: pwsh
+        working-directory: firmware
+        run: |
+          $id = (Get-Content build/build-identity.json -Raw | ConvertFrom-Json).build_id
+          New-Item -ItemType Directory -Force ../site | Out-Null
+          python ../tools/make_workbench.py . build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc $id ../site/CHOPBOX-OS-Flasher.html "https://github.com/epinero-muzik/fm1-lofi-sampler"
+          Get-Item ../site/CHOPBOX-OS-Flasher.html | Format-List Name,Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CHOPBOX-OS-Flasher-page
+          path: site/CHOPBOX-OS-Flasher.html
       - uses: actions/upload-artifact@v4
         with:
           name: CHOPBOX-OS-fwsc
