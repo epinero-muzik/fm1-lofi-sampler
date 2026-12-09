@@ -12,3 +12,7 @@ FM1_DSP_CODE void groove_fm_factory(uint8_t p[156], unsigned program)
 {
     groove_fm_unpack(p,groove_fm_factory_raw(program));
 }
+
+#ifndef FM1_HOST_TEST
+#include "lofi_ui.inc"
+#endif
