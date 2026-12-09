@@ -1,0 +1,40 @@
+name: build-fwsc
+# Builds CHOPBOX OS (FM1_OFFICIAL_OPEN.fwsc) on a Windows machine at GitHub.
+# Start it from the Actions tab: "build-fwsc" -> "Run workflow".
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download JieLi toolchain 2.5.3
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri 'https://jl-update.oss-cn-shenzhen.aliyuncs.com/2.5.3.exe' -OutFile "$env:RUNNER_TEMP\jl.exe"
+          Get-Item "$env:RUNNER_TEMP\jl.exe" | Format-List Name,Length
+      - name: Install toolchain (silent, NSIS style)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Start-Process -FilePath "$env:RUNNER_TEMP\jl.exe" -ArgumentList '/S','/D=C:\JL' -Wait
+          Get-ChildItem C:\JL -ErrorAction SilentlyContinue | Select-Object -First 20
+      - name: Fallback - unpack installer with 7-Zip
+        shell: pwsh
+        run: |
+          if (!(Test-Path C:\JL\pi32\bin\clang.exe)) {
+            & "C:\Program Files\7-Zip\7z.exe" x "$env:RUNNER_TEMP\jl.exe" -oC:\JL -y | Select-Object -Last 5
+          }
+          $c = Get-ChildItem C:\JL -Recurse -Filter clang.exe -ErrorAction SilentlyContinue | Select-Object -First 3 -ExpandProperty FullName
+          "clang.exe found at: $c"
+          if (!$c) { throw 'Toolchain install failed: clang.exe not found' }
+          $dir = Split-Path -Parent (Split-Path -Parent $c[0])
+          "FM1_TC=$dir" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Build
+        shell: pwsh
+        working-directory: firmware
+        run: ./sdk/Build.ps1 -FirmwareOnly -Toolchain "$env:FM1_TC"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CHOPBOX-OS-fwsc
+          path: firmware/build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc
