@@ -208,7 +208,7 @@ static int bind_pack(void)
 }
 
 /* ---- waveform of the active zone, analysed a few superblocks per tick ---- */
-enum { SB_MAX = 2048, EDIT_WY = 46, EDIT_WH = 98 };
+enum { SB_MAX = 512, EDIT_WY = 46, EDIT_WH = 98 };
 static int8_t sbmin[SB_MAX], sbmax[SB_MAX], vmin[220], vmax[220]; static uint32_t v_vs, v_vl; static int v_slot = -1; static uint8_t v_rdy;   /* per-superblock peaks of the zone; the zoomed view's columns */
 static uint32_t view_len(uint32_t F)        /* frames shown on the EDIT wave: the sample / 2^zoom, never fewer than one frame a pixel; the whole sample while a lazy take runs */
 { uint32_t vl = le_chop_marking() ? F : F >> chop_zoom; if (vl < 220) vl = 220; return vl > F ? F : vl; }

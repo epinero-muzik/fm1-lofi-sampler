@@ -18,8 +18,7 @@ static struct { int8_t slot; uint8_t n; uint32_t s[LE_CHOPS], e[LE_CHOPS]; } ch 
 #define CHOP_MIN_FRAMES 32
 static struct { volatile uint8_t on; uint8_t n; uint32_t m[LE_CHOPS], b1; } lz;     /* lazy chop marks, see le_chop_mark_*: while it runs the zone plays forward */
 /* live recording (USB-C audio in) state; the data of the REC zone lives in RAM (everything else in the flash pack), see le_rec_* */
-enum { REC_SB_MAX = 8, REC_RING = 4096, REC_PRE = 1600, REC_STEP = 180634 };      /* 160 superblocks = 6.4 s; ring 0.25 s; pre-roll 0.1 s; 44.1 kHz / 16 kHz in Q16 */
-static uint8_t rec_data[REC_SB_MAX * LOFI_SUPER_BYTES];
+enum { REC_SB_MAX = 164, REC_RING = 2048, REC_PRE = 1600, REC_STEP = 180634 };      /* 164 superblocks = 6.5 s; ring 0.13 s; pre-roll 0.1 s; 44.1 kHz / 16 kHz in Q16. The take is stored in the delay line's RAM (see rec_data below): the delay is off while a take exists */
 static struct {
     volatile uint8_t state; uint8_t cstate, have, full, style; int ps; int16_t thr; uint32_t p1, p2; int32_t y26;            /* state: what the audio side feeds (0 idle 1 armed 2 recording); ps: the REC zone's slot = the pack's slot count */
     volatile uint16_t w, r; volatile uint8_t overrun; volatile int32_t peak; int16_t ring[REC_RING]; int64_t acc; uint32_t need;
@@ -64,6 +63,9 @@ static struct {
     uint8_t sg_pat[LS_SONG_MAX], sg_rep[LS_SONG_MAX]; volatile uint8_t song_len, song_on, song_run, song_pos, song_left;
 } q;
 static struct { uint8_t n, notes[8]; int pos, dirv; uint32_t acc, tick, rnd; int cur; int off_in; } ar;
+#define rec_data ((uint8_t *)g.dly)      /* the recording shares the delay line's 31.6 KB: RAM is tight (the Bluetooth/USB heap is what the statics leave), so the delay is silent while a take exists */
+_Static_assert(REC_SB_MAX * LOFI_SUPER_BYTES <= sizeof g.dly, "the take must fit the delay line");
+static FM1_AUDIO_CODE void dly_clear(void) { memset(g.dly, 0, sizeof g.dly); g.dly_w = 0; g.dly_lp = g.dly_hold = g.dly_acc = 0; }
 /* 2^(i/48) in Q16 */
 static FM1_AUDIO_DATA const uint32_t pow48[48] = {
     65536,66471,67415,68370,69336,70313,71301,72300,73310,74332,75366,76412,77470,78541,79624,80719,
@@ -134,7 +136,7 @@ int le_bind(const uint8_t *pack, uint32_t bytes)
     memset(g.v, 0, sizeof g.v); q.state = LS_STOP; q.song_len = 0; q.song_on = 0; q.song_run = 0; memset((void *)q.count, 0, sizeof q.count); memset(q.held, 0, sizeof q.held); ar.n = 0; ar.cur = -1; g.punch = 0;
     if (!pack) return 0;
     if (lfp_parse(pack, bytes, &g.info)) return -1;
-    rec.state = 0; rec.cstate = 0; rec.have = 0; rec.ps = g.info.n_slots;       /* a new pack: the recording is gone, its slot is the next one */
+    rec.state = 0; rec.cstate = 0; rec.have = 0; dly_clear(); rec.ps = g.info.n_slots;       /* a new pack: the recording is gone, its slot is the next one */
     for (unsigned i = 0; i < LFP_SLOTS; i++) le_zone_defaults(i);
     g.last_valid = 0; g.pack = pack; g.bytes = bytes; le_set_scale(g.info.scale, g.info.scale_root); g.bound = 1; return 0;
 }
@@ -530,11 +532,13 @@ int le_chop_even(unsigned slot, unsigned n)
 /* transient detection: the zone's audio is cut where it hits. Energy per ~5 ms window (|x| average), onset = the rise over the average of the 6 windows before it;
  * the n-1 strongest onsets (at least 60 ms apart, at least 1/8 of the strongest) become region starts, 10 ms early so the attack is kept. Region 0 always starts at the zone start. */
 enum { TR_WIN_MAX = 2048 };
-static uint16_t tr_en[TR_WIN_MAX];
+#define tr_en ((uint16_t *)g.st_buf)      /* scratch: the stutter's buffer (4 KB of its 12 KB) */
+_Static_assert(TR_WIN_MAX * 2 <= sizeof g.st_buf, "transient scratch");
 int le_chop_transient(unsigned slot, unsigned n)
 {
     uint32_t b0, b1; unsigned maxn; int r = chop_range(slot, &b0, &b1, &maxn); if (r < 0) return r;
     const lfp_slot_t *s = &g.info.slot[slot]; if (n < 1) n = 1; if (n > maxn) n = maxn;
+    g.st_on = 0; g.st_rec = 0;      /* the stutter buffer is the scratch */
     uint32_t W = 80; while ((b1 - b0) / W >= TR_WIN_MAX) W += 16;
     unsigned nw = (b1 - b0) / W; if (nw < 8) return -3;
     { int16_t pcm[LOFI_SUPER]; unsigned wi = 0, cnt = 0; uint32_t acc = 0;
@@ -692,6 +696,7 @@ static FM1_AUDIO_CODE int32_t rv_tick(int32_t x16)       /* four damped combs an
 }
 static FM1_AUDIO_CODE int32_t dly_tick(int32_t x16, uint32_t n)    /* mono delay at half the sample rate: a lo-fi tape-ish echo */
 {
+    if (rec.have || rec.state) return 0;
     g.dly_acc += x16; g.dly_phase ^= 1;
     if (g.dly_phase) return g.dly_hold;
     int32_t in = g.dly_acc >> 1; g.dly_acc = 0;
@@ -891,7 +896,7 @@ FM1_AUDIO_CODE void le_rec_feed(const int32_t *pcm, unsigned frames)
 static void rec_push(int16_t x);
 static void rec_publish(void)
 {
-    if (rec.frames < 800) { rec.have = 0; return; }       /* under 50 ms: nothing worth a zone */
+    if (rec.frames < 800) { rec.have = 0; dly_clear(); return; }       /* under 50 ms: nothing worth a zone */
     unsigned ps = (unsigned)rec.ps, bank_n = 0; for (unsigned i = 0; i < ps; i++) if ((unsigned)g.info.slot[i].lo / 32 + 1 > bank_n) bank_n = (unsigned)g.info.slot[i].lo / 32 + 1;
     lfp_slot_t *t = &g.info.slot[ps]; memset(t, 0, sizeof *t); t->frames = rec.frames; t->loop_start = 0; t->loop_end = LFP_NO_LOOP; t->lo = (uint8_t)(bank_n * 32); t->hi = (uint8_t)(t->lo + 26); t->root = t->lo; t->flags = 4;
     memcpy(t->name, "REC", 4); le_zone_defaults(ps); g.zone[ps].oct = 0; rec.have = 1; g.info.n_slots = (uint16_t)(ps + 1);      /* n_slots last: the audio side sees a whole zone */
