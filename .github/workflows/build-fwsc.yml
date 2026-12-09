@@ -1,0 +1,56 @@
+name: build-fwsc
+# Builds CHOPBOX OS (FM1_OFFICIAL_OPEN.fwsc) on a Windows machine at GitHub.
+# Runs on every push to chopbox-os that touches firmware/.
+on:
+  workflow_dispatch:
+  push:
+    branches: [chopbox-os, basecheck]
+    paths: ['.github/workflows/build-fwsc.yml', 'firmware/**']
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download JieLi toolchain 2.5.3
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri 'https://jl-update.oss-cn-shenzhen.aliyuncs.com/2.5.3.exe' -OutFile "$env:RUNNER_TEMP\jl.exe"
+          Get-Item "$env:RUNNER_TEMP\jl.exe" | Format-List Name,Length
+      - name: Identify installer type
+        shell: pwsh
+        run: |
+          $b = [IO.File]::ReadAllBytes("$env:RUNNER_TEMP\jl.exe")
+          $t = [Text.Encoding]::ASCII.GetString($b)
+          foreach ($k in 'Inno Setup','Nullsoft','NSIS','InstallShield','WiX','Setup Factory') { "$k : " + $t.Contains($k) }
+      - name: Extract toolchain without running the installer
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          choco install innoextract -y --no-progress | Select-Object -Last 3
+          innoextract -d C:\JL "$env:RUNNER_TEMP\jl.exe" | Select-Object -Last 8
+      - name: Fallback - run installer (3 min cap, with log)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          if (Get-ChildItem C:\JL -Recurse -Filter clang.exe -ErrorAction SilentlyContinue) { "already extracted"; exit 0 }
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\jl.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOX','/NORESTART','/SP-','/DIR=C:\JL',"/LOG=$env:RUNNER_TEMP\inst.log" -PassThru
+          if (!$p.WaitForExit(180000)) { $p.Kill(); "installer timed out" }
+          Get-Content "$env:RUNNER_TEMP\inst.log" -ErrorAction SilentlyContinue | Select-Object -Last 15
+      - name: Locate toolchain
+        shell: pwsh
+        run: |
+          Get-ChildItem C:\JL -ErrorAction SilentlyContinue | Select-Object -First 30 -ExpandProperty Name
+          $c = @(Get-ChildItem C:\JL -Recurse -Filter clang.exe -ErrorAction SilentlyContinue | Select-Object -First 3 -ExpandProperty FullName)
+          "clang.exe found at: $c"
+          if (!$c) { throw 'Toolchain install failed: clang.exe not found' }
+          $dir = Split-Path -Parent (Split-Path -Parent $c[0])
+          "FM1_TC=$dir" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Build
+        shell: pwsh
+        working-directory: firmware
+        run: ./sdk/Build.ps1 -FirmwareOnly -Toolchain "$env:FM1_TC"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CHOPBOX-OS-fwsc
+          path: firmware/build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc
