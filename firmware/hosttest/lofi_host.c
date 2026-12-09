@@ -121,6 +121,22 @@ int main(int argc, char **argv) {
         struct le_seq_event e[4] = {{100, 60, 100, 1}, {150, 60, 0, 0}, {120, 60, 100, 1}, {170, 60, 0, 0}};
         CHECK(seq_note_len(e, 4, 0, 384) == 50 && seq_note_len(e, 4, 2, 384) == 50, "overlapping passes of one key: both notes 50 ticks (got %u %u)", seq_note_len(e, 4, 0, 384), seq_note_len(e, 4, 2, 384)); }
       press_btn(12); tick(3); turn(5, 1); le_seq_set_bpm(120); le_seq_set_bars(2); }
+    { /* EP OS chop: EDIT page SELECT cuts the melodic zone, keys pick a region, K1..K3 move it; SAVE button twice = SONG page */
+      le_seq_stop(); tick(3); press_btn(8); press_btn(1); tick(3); press_btn(6); CHECK(page == PG_EDIT && az == 9, "chop test starts on EDIT of the melodic zone (page %d, az %d)", page, az);
+      turn(0, 1); tick(3); CHECK(le_chop_slot() == 9 && le_chop_count() == 4, "EDIT: SELECT right cuts 4 equal regions (slot %d, %u)", le_chop_slot(), le_chop_count());
+      turn(0, 1); tick(3); CHECK(le_chop_count() == 8, "SELECT right again: 8 regions (%u)", le_chop_count()); turn(0, -1); tick(3); CHECK(le_chop_count() == 4, "SELECT left: back to 4");
+      ctl.keys = 1u << 2; tick(3); ctl.keys = 0; tick(3); CHECK(chop_idx() == 2, "key 3 selects region 3 (%u)", chop_idx());
+      { uint32_t s0, e0, s1, e1; le_chop_get(2, &s0, &e0); turn(3, 5); turn(4, -3); tick(3); le_chop_get(2, &s1, &e1); CHECK(s1 > s0 && e1 < e0, "K2 moves the start of region 3 right, K3 pulls its end left (%u..%u -> %u..%u)", s0, e0, s1, e1); }
+      shot("chop"); turn(5, 1); { uint32_t s0, e0, s1, e1; le_chop_get(2, &s0, &e0); turn(3, 1); le_chop_get(2, &s1, &e1); CHECK(chop_fine && s1 - s0 < (e0 - s0) / 100, "K4 = FINE: one detent moves the start by %u frames", s1 - s0); } turn(5, -1);
+      turn(2, 1); tick(2); CHECK(chop_idx() == 3, "K1 selects the next region"); turn(0, -1); tick(3); CHECK(le_chop_count() == 0 && le_chop_slot() < 0, "SELECT left to the end: chop off");
+      press_btn(9); press_btn(9); CHECK(page == PG_SONG, "SAVE button twice = SONG page (page %d)", page);
+      { le_song_clear(); le_song_set_on(0); turn(0, 1); CHECK(le_song_len() == 1, "SONG: SELECT right adds a step (%u)", le_song_len());
+        ctl.keys = 1u << 1; tick(2); ctl.keys = 0; tick(2); ctl.keys = 1u << 1; tick(2); ctl.keys = 0; tick(2); ctl.keys = 1u << 0; tick(2); ctl.keys = 0; tick(2);
+        unsigned pp, rr; CHECK(le_song_len() == 4, "keys append patterns B B A (len %u)", le_song_len()); le_song_get(3, &pp, &rr); CHECK(pp == 0 && rr == 1 && song_sel == 3, "last step is A x1, selected (%u x%u, sel %u)", pp, rr, song_sel);
+        turn(5, 1); turn(5, 1); le_song_get(3, &pp, &rr); CHECK(rr == 3, "K4 sets the repeats to 3 (%u)", rr); turn(4, 1); le_song_get(3, &pp, &rr); CHECK(pp == 1, "K3 changes the pattern to B (%u)", pp);
+        turn(2, 1); CHECK(st.song_on == 0, "SONG starts off"); tick(2); le_seq_status_get(&st); CHECK(st.song_on == 1, "K1 turns SONG on"); shot("song");
+        turn(0, -1); tick(2); CHECK(le_song_len() == 3, "SELECT left removes the selected step (%u)", le_song_len());
+        le_song_set_on(0); } }
     printf("screen work per control tick: at most %lu calls, %lu pixels (all ticks of the run: %lu calls)\n", calls_max, px_max, calls_total);
     CHECK(calls_max <= 60 && px_max <= 13000, "no single control tick draws more than 60 screen calls / 13000 pixels (it was 385 calls / 92573 pixels)");
     printf("%s (%d failures)\n", fails ? "SOME CHECKS FAILED" : "ALL CHECKS PASSED", fails);
