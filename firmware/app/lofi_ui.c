@@ -143,13 +143,13 @@ static uint8_t flash_ready, reply_len, reply_port; static uint8_t reply_buf[LF_M
 static uint32_t upload_seen; static uint8_t upload_active;
 
 /* ---- state --------------------------------------------------------------------------------------------------------- */
-enum { PG_HOME, PG_FX, PG_SEL, PG_ENV, PG_LFO, PG_EDIT, PG_GLO, PG_SAVE, PG_ARP, PG_SEQ, PG_SONG, PG_COUNT };
-static const uint8_t page_btn[PG_COUNT] = {8, 2, 3, 4, 5, 6, 7, 9, 10, 11, 9};      /* panel buttons: HOME FX SEL ENV LFO EDIT GLO SAVE ARP SEQ; SONG shares SAVE (SAVE once = SAVE, twice = SONG, thrice = HOME) */
-static const char *const page_name[PG_COUNT] = {"HOME", "FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "SAVE", "ARP", "SEQ", "SONG"};
+enum { PG_HOME, PG_FX, PG_SEL, PG_ENV, PG_LFO, PG_EDIT, PG_GLO, PG_SAVE, PG_ARP, PG_SEQ, PG_SONG, PG_REC, PG_COUNT };
+static const uint8_t page_btn[PG_COUNT] = {8, 2, 3, 4, 5, 6, 7, 9, 10, 11, 9, 9};      /* panel buttons: HOME FX SEL ENV LFO EDIT GLO SAVE ARP SEQ; SONG and REC IN share SAVE (once = SAVE, twice = SONG, three times = REC IN, four = HOME) */
+static const char *const page_name[PG_COUNT] = {"HOME", "FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "SAVE", "ARP", "SEQ", "SONG", "REC IN"};
 static const char *const fx_name[FX_COUNT] = {"REVERB", "DELAY", "CRUSH", "FILTER"};
 static const char *const punch_name[PN_COUNT] = {"REV", "DLY", "CRU", "DWN", "LPF", "HPF", "ST8", "S16", "STU", "HLF", "DBL", "STP"};
 static const char *const note_nm[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-static uint8_t page = PG_HOME, dirty = 3, bound_seen, unsaved, fx_sel, hdr_key_valid; static uint32_t hdr_key;
+static uint32_t last_rec_draw; static uint8_t page = PG_HOME, dirty = 3, bound_seen, unsaved, fx_sel, hdr_key_valid; static uint32_t hdr_key;
 static int az;                                                 /* the active zone: ENV, LFO, EDIT, FX sends and the waveform follow it */
 static uint8_t bank;     /* the zone of 27 keys the panel plays: OCT- / OCT+ switch it; note id = bank * 32 + key */
 static uint32_t down_keys, last_draw, upload_draw, msg_until; static uint64_t led_have; static uint8_t led_force = 1;
@@ -165,9 +165,11 @@ static int first_in_bank(void) { for (unsigned k = 0; k < nz(); ++k) if (in_bank
 static void step_az(int dir) { int n = (int)nz(), i = az; for (int t = 0; t < n; ++t) { i += dir; if (i < 0 || i >= n) return; if (in_bank(i)) { az = i; return; } } }
 static void set_bank(int b) { unsigned nb = nbanks(); if (b < 0) b = 0; if (b >= (int)nb) b = (int)nb - 1; if ((int)bank != b) { bank = (uint8_t)b; int f = first_in_bank(); if (f >= 0) az = f; } }
 static int bump(int v, int d, int lo, int hi) { v += d; return v < lo ? lo : v > hi ? hi : v; }
+static uint8_t rec_style, rec_trig = 1, rec_after = 4; static uint32_t rec_seen; static unsigned rec_lvl;       /* USB-C recording: style (0 clean, 1 SP-1200), start (0 at once, 1..3 sound level), after the take (0 none, 1-3 EVEN 4/8/16, 4 HITS); takes handled; the meter */
 static uint8_t chop_sel, chop_mode, chop_zoom, chop_gain, song_sel;       /* EP OS chop: selected region; 0 chop (loaded) 1-3 EVEN 4/8/16 4 HITS 5 LAZY; zoom 1x..256x; vertical gain 1x..16x */
 static uint32_t chop_focus, lazy_t0, lazy_mk[LE_CHOPS]; static unsigned lazy_n; static int lazy_ph = -1;   /* the frame the zoomed view is centred on; lazy chop: start time, marks so far, the sweep column */
 static void lazy_finish(unsigned n, uint32_t now);
+static void rec_start(uint32_t now); static void rec_stop(uint32_t now);
 static int chop_on(void) { return le_chop_slot() == az && le_chop_count() > 0; }
 static unsigned chop_idx(void) { unsigned c = le_chop_count(); return c && chop_sel >= c ? c - 1 : chop_sel; }
 static void say(const char *t, uint32_t now) { msg_text = t; msg_until = now + 1800U; dirty |= 2; }
@@ -319,6 +321,8 @@ static void page_tiles(unsigned pg, tile_t t[4])
     case PG_SAVE: tile(&t[0], "SAVE", "TURN", -1); tile(&t[1], "CLR PAT", "TURN", -1); tile(&t[2], "CLR ALL", "TURN", -1); tile(&t[3], "COPY TO", st.pattern < 7 ? "NEXT" : "-", -1); break;
     case PG_ARP: { le_arp_t *a = le_arp(); tile(&t[0], "RATE", ratn[a->rate & 3], -1); tile(&t[1], "DIRECT", dirn[a->dir & 3], -1); n = (unsigned)fmt_int(b, a->range); n = put(b, n, " OCT"); tile(&t[2], "RANGE", b, (a->range - 1) * 33);
         n = (unsigned)fmt_int(b, a->gate); b[n++] = '%'; b[n] = 0; tile(&t[3], "GATE", b, a->gate); break; }
+    case PG_REC: { static const char *const sty[2] = {"CLEAN", "SP-1200"}, *const trg[4] = {"AT ONCE", "LOW", "MEDIUM", "HIGH"}, *const aft[5] = {"NONE", "4 EVEN", "8 EVEN", "16 EVEN", "HITS"}, *const rs[3] = {"IDLE", "ARMED", "REC"};
+        tile(&t[0], "STYLE", sty[rec_style & 1], -1); tile(&t[1], "START", trg[rec_trig & 3], -1); tile(&t[2], "RECORD", rs[le_rec_state() % 3], -1); tile(&t[3], "AFTER", aft[rec_after % 5], -1); break; }
     case PG_SONG: { unsigned len = le_song_len(), sp = 0, sr = 1; if (len) le_song_get(song_sel < len ? song_sel : len - 1, &sp, &sr);
         tile(&t[0], "SONG", st.song_on ? "ON" : "OFF", -1);
         if (len) { n = (unsigned)fmt_int(b, (int)(song_sel < len ? song_sel : len - 1) + 1); b[n++] = '/'; n += (unsigned)fmt_int(b + n, (int)len); b[n] = 0; tile(&t[1], "STEP", b, -1); b[0] = (char)('A' + sp); b[1] = 0; tile(&t[2], "PATTERN", b, -1); tile_int(&t[3], "REPEAT", (int)sr, 1, 16); }
@@ -330,7 +334,7 @@ static void page_tiles(unsigned pg, tile_t t[4])
 static void page_adjust(unsigned pg, unsigned k, int d, uint32_t now)
 {
     struct le_seq_status st; le_seq_status_get(&st); const lfp_info_t *in = le_info(); le_zone_t *z = le_zone((unsigned)az); const lfp_slot_t *sl = in && (unsigned)az < in->n_slots ? &in->slot[az] : 0;
-    int sgn = d > 0 ? 1 : -1; if (d > 2 || d < -2) d *= 2; unsaved = pg != PG_SAVE && pg != PG_SEQ && pg != PG_SONG ? 1 : unsaved;
+    int sgn = d > 0 ? 1 : -1; if (d > 2 || d < -2) d *= 2; unsaved = pg != PG_SAVE && pg != PG_SEQ && pg != PG_SONG && pg != PG_REC ? 1 : unsaved;
     switch (pg) {
     case PG_HOME: if (k == 0) le_set_speed(le_get_speed() + d * 2); else if (k == 1) le_set_level((unsigned)bump((int)le_get_level(), d, 0, 127)); else if (k == 2) { int m = melodic_slot(); if (m >= 0) { le_zone((unsigned)m)->oct = (int8_t)bump(le_zone((unsigned)m)->oct, sgn, -3, 3); unsaved = 1; } } else set_bank((int)bank + sgn); if (k <= 1) unsaved = 1; break;
     case PG_ENV: { uint8_t *p = k == 0 ? &z->a : k == 1 ? &z->d : k == 2 ? &z->s : &z->r; *p = (uint8_t)bump(*p, d, 0, 127); break; }
@@ -353,6 +357,9 @@ static void page_adjust(unsigned pg, unsigned k, int d, uint32_t now)
         else if (k == 3 && in) for (unsigned i = 0; i < in->n_slots; i++) le_zone(i)->mute = 0; break;
     case PG_SAVE: if (sgn > 0) { if (k == 0) say(tail_save() == 0 ? "SAVED" : "NOT SAVED", now); else if (k == 1) { le_seq_clear(); say("PATTERN CLEARED", now); } else if (k == 2) { le_seq_clear_all(); say("ALL CLEARED", now); } else if (st.pattern < 7) { le_seq_copy((unsigned)st.pattern + 1); say("COPIED", now); } } break;
     case PG_ARP: { le_arp_t *a = le_arp(); if (k == 0) a->rate = (uint8_t)bump(a->rate, sgn, 0, 3); else if (k == 1) a->dir = (uint8_t)bump(a->dir, sgn, 0, 3); else if (k == 2) a->range = (uint8_t)bump(a->range, sgn, 1, 4); else a->gate = (uint8_t)bump(a->gate, d * 5, 5, 100); break; }
+    case PG_REC: if (k == 2) { if (sgn > 0 && !le_rec_state()) rec_start(now); else if (sgn < 0 && le_rec_state()) rec_stop(now); }
+        else if (le_rec_state()) say("STOP FIRST", now); else if (k == 0) rec_style = (uint8_t)(sgn > 0); else if (k == 1) rec_trig = (uint8_t)bump(rec_trig, sgn, 0, 3); else rec_after = (uint8_t)bump(rec_after, sgn, 0, 4);
+        break;
     case PG_SONG: { unsigned len = le_song_len(), sp = 0, sr = 1; if (len && song_sel >= len) song_sel = (uint8_t)(len - 1); if (len) le_song_get(song_sel, &sp, &sr);
         if (k == 0) { if (st.song_run) say("STOP FIRST", now); else le_song_set_on((unsigned)(sgn > 0)); }
         else if (k == 1) song_sel = (uint8_t)bump(song_sel, sgn, 0, len ? (int)len - 1 : 0);
@@ -555,6 +562,31 @@ static void seq_playhead(void)               /* move the playhead without redraw
     if (seq_ph >= 0) { gfx_fill((unsigned)seq_ph - 1, 30, 5, 118, COL_BG); seq_draw(seq_ph - 1, seq_ph + 4, 0); }
     gfx_fill((unsigned)nx - 1, 30, 5, 118, COL_BG); seq_draw(nx - 1, nx + 4, 1);
 }
+static void rec_meter(int force)         /* the input level, the take's length bar and time: a few fills, no page redraw */
+{
+    static unsigned last_t = ~0u; unsigned lv = le_rec_level(), rs = le_rec_state(); rec_lvl = lv > rec_lvl ? lv : rec_lvl * 3 / 4;
+    uint32_t fr = le_rec_frames(), mx = le_rec_max_frames(); unsigned t10 = (unsigned)((uint64_t)fr * 10 / LE_SRC_RATE), w = rec_lvl * 220 / 127, tw = (unsigned)((uint64_t)fr * 220 / mx);
+    gfx_fill(10, 92, 220, 14, COL_BAR); if (w) gfx_fill(10, 92, w, 14, rec_lvl > 118 ? 0xf800 : rec_lvl > 90 ? COL_ACC : COL_OK);
+    gfx_fill(10, 112, 220, 6, COL_BAR); if (tw) gfx_fill(10, 112, tw, 6, rs ? 0xf800 : COL_DIM);
+    if (force || t10 != last_t || rs) { last_t = t10; char b[24]; unsigned n = (unsigned)fmt_int(b, (int)t10 / 10); b[n++] = '.'; b[n++] = (char)('0' + t10 % 10); n = put(b, n, "S OF "); n += (unsigned)fmt_int(b + n, (int)(mx / LE_SRC_RATE)); b[n++] = 'S'; b[n] = 0; draw_text(10, 124, 1, b, rs ? COL_FG : COL_DIM, COL_BG);
+        if (le_rec_overrun()) draw_text(130, 124, 1, "SAMPLES LOST", 0xf800, COL_BG); }
+}
+static void rec_start(uint32_t now)
+{
+    static const uint8_t thr[4] = {0, 5, 14, 36}; int r = le_rec_begin(thr[rec_trig & 3], rec_style);
+    if (r < 0) say(r == -1 ? "NO PACK" : r == -3 ? "NO FREE SLOT" : r == -4 ? "NO FREE ZONE" : "BUSY", now); else { rec_lvl = 0; dirty |= 3; }
+}
+static void rec_stop(uint32_t now) { if (le_rec_stop() < 0) say("NOTHING RECORDED", now); dirty |= 3; }
+static void rec_took(uint32_t now)       /* a take is finished (stopped by hand or the buffer is full): go to the new zone, chop it as chosen, show the result */
+{
+    int sl = le_rec_slot(); const lfp_info_t *in = le_info(); if (sl < 0 || !in) return;
+    set_bank((int)(in->slot[sl].lo / 32)); az = sl; wave_slot = -1; v_slot = -1; chop_sel = 0; chop_zoom = 0; chop_gain = 0; chop_mode = 0; lazy_n = 0;
+    int r = 0; if (rec_after >= 1 && rec_after <= 3) { r = le_chop_even((unsigned)sl, 4U << (rec_after - 1)); chop_mode = rec_after; } else if (rec_after == 4) { r = le_chop_transient((unsigned)sl, LE_CHOPS); chop_mode = 4; }
+    if (r < 0) chop_mode = 0; if (r > 0) { uint32_t cs = 0; le_chop_get(0, &cs, 0); chop_focus = cs; }
+    static char rm[24]; unsigned t10 = (unsigned)((uint64_t)in->slot[sl].frames * 10 / LE_SRC_RATE), n = 0; n = put(rm, n, "REC "); n += (unsigned)fmt_int(rm + n, (int)t10 / 10); rm[n++] = '.'; rm[n++] = (char)('0' + t10 % 10); rm[n++] = 'S';
+    if (r > 0) { rm[n++] = ' '; n += (unsigned)fmt_int(rm + n, r); n = put(rm, n, " CHOPS"); } rm[n] = 0;
+    page = PG_EDIT; hdr_key_valid = 0; gfx_reset(); say(rm, now); dirty |= 3;
+}
 static void draw_vis(void)
 {
     const lfp_info_t *in = le_info(); char b[32]; unsigned n; le_zone_t *z = le_zone((unsigned)az);
@@ -564,7 +596,7 @@ static void draw_vis(void)
     switch (page) {
     case PG_HOME: draw_strip(in, 32); draw_zone_line(58); draw_wave(74, 70, 0); break;
     case PG_EDIT: draw_zone_line(30); { static const char *const mnm[6] = {"CHOP", "4 EVEN", "8 EVEN", "16 EVEN", "HITS", "LAZY"}; char cb[24]; unsigned cn = 0;
-        if (!chop_on()) cn = put(cb, 0, "SELECT=CHOP"); else if (le_chop_marking()) cn = put(cb, 0, "LAZY: MARK"); else { cn = put(cb, 0, mnm[chop_mode]); if (chop_mode == 0 || chop_mode >= 4) { cb[cn++] = ' '; cn += (unsigned)fmt_int(cb + cn, (int)le_chop_count()); } cn = put(cb, cn, "  R"); cn += (unsigned)fmt_int(cb + cn, (int)chop_idx() + 1); cb[cn] = 0; }
+        if (!chop_on()) cn = put(cb, 0, "SELECT: CHOP"); else if (le_chop_marking()) cn = put(cb, 0, "LAZY: MARK"); else { cn = put(cb, 0, mnm[chop_mode]); if (chop_mode == 0 || chop_mode >= 4) { cb[cn++] = ' '; cn += (unsigned)fmt_int(cb + cn, (int)le_chop_count()); } cn = put(cb, cn, "  R"); cn += (unsigned)fmt_int(cb + cn, (int)chop_idx() + 1); cb[cn] = 0; }
         draw_text(234 - cn * 6, 32, 1, cb, COL_ACC, COL_BG); }
         draw_wave(EDIT_WY, EDIT_WH, 1); if (msg_until) draw_text(10, 134, 1, msg_text, COL_ACC, COL_BG); break;
     case PG_ENV: {
@@ -606,6 +638,9 @@ static void draw_vis(void)
     case PG_ARP: { le_arp_t *a = le_arp(); draw_text(8, 40, 3, a->on ? "ARP ON" : "ARP OFF", a->on ? COL_OK : COL_DIM, COL_BG); draw_text(8, 76, 1, "SELECT TURNS IT ON AND OFF", COL_DIM, COL_BG); draw_text(8, 92, 1, "HOLD KEYS FOR THE CHORD", COL_DIM, COL_BG);
         for (unsigned i = 0; i < 8; ++i) { unsigned h = 8 + (a->dir == 1 ? 7 - i : a->dir == 2 ? (i < 4 ? i : 7 - i) : i) * 6; gfx_fill(10 + i * 26, 140 - h, 20, h, a->on ? COL_ACC : COL_BAR); } break; }
     case PG_SEQ: seq_draw(0, 240, 1); break;
+    case PG_REC: { unsigned rs = le_rec_state(); draw_text(8, 34, 3, rs == 2 ? "RECORDING" : rs == 1 ? "ARMED" : "READY", rs == 2 ? 0xf800 : rs == 1 ? COL_ACC : COL_FG, COL_BG);
+        draw_text(8, 62, 1, rs == 1 ? "WAITING FOR SOUND ON USB-C" : rs == 2 ? "REC BUTTON OR K3 LEFT: STOP" : "PLAY AUDIO ON YOUR PHONE OVER USB-C", COL_DIM, COL_BG);
+        draw_text(8, 74, 1, rs ? "" : "REC BUTTON OR K3 RIGHT: START", COL_DIM, COL_BG); rec_meter(1); break; }
     case PG_SONG: {
         struct le_seq_status st; le_seq_status_get(&st); unsigned len = le_song_len(); draw_text(8, 32, 1, st.song_on ? "SONG ON" : "SONG OFF", st.song_on ? COL_OK : COL_DIM, COL_BG);
         draw_text(120, 32, 1, len ? "SEL: + ADD  - CUT" : "SEL RIGHT = ADD STEP", COL_DIM, COL_BG);
@@ -747,7 +782,7 @@ static void boot_anim(uint32_t now)
 void groove_screen_init(void)
 {
     boot_done = 0; boot_cred = 0; boot_step = -1; boot_set = -1; boot_ph = 2; boot_ms = fm1_millis();
-    down_keys = 0; led_have = 0; led_force = 1; bank = 0; az = 0; page = PG_HOME; dirty = 3; flash_ready = 0; bound_seen = 0; upload_active = 0; reply_len = 0; unsaved = 0; fx_sel = 0; wave_slot = -1; hdr_key_valid = 0; msg_until = 0;
+    down_keys = 0; led_have = 0; led_force = 1; bank = 0; az = 0; page = PG_HOME; dirty = 3; flash_ready = 0; bound_seen = 0; upload_active = 0; reply_len = 0; unsaved = 0; fx_sel = 0; wave_slot = -1; hdr_key_valid = 0; msg_until = 0; rec_seen = 0; rec_lvl = 0;
     rx_head = rx_tail = 0; mq_w = mq_r = 0; rx_frames = rx_dropped = 0;
     for (unsigned i = 0; i < QN; ++i) rxq[i].length = 0;
     sounding = 0; memset(held_note, 0, sizeof held_note); memset(key_act, 0, sizeof key_act);
@@ -784,19 +819,21 @@ void groove_screen_control(void)
         else boot_anim(now);
         gfx_flush(150); prevb = c.buttons; return;
     }
-    wave_step();
+    wave_step(); le_rec_poll();
+    if (le_rec_takes() != rec_seen) { rec_seen = le_rec_takes(); rec_took(now); }
     if (le_chop_marking()) { if (page == PG_EDIT) lazy_progress(); if (now - lazy_t0 > 300U && le_chop_pos() < 0) lazy_finish((unsigned)le_chop_mark_end(), now); }      /* the zone has played out: the take ends by itself */
     uint32_t pressed = c.buttons & ~prevb; prevb = c.buttons;
     /* the page buttons: each one is a screen of four parameters; the pressed one lights, the others go dark; again = back to HOME */
-    for (unsigned p = 0; p < PG_COUNT; ++p) if (p != PG_SONG && pressed >> page_btn[p] & 1U) {
+    for (unsigned p = 0; p < PG_COUNT; ++p) if (p != PG_SONG && p != PG_REC && pressed >> page_btn[p] & 1U) {
         uint8_t np = (page == p && p != PG_HOME) ? PG_HOME : (uint8_t)p;
-        if (p == PG_SAVE) np = page == PG_SAVE ? PG_SONG : page == PG_SONG ? PG_HOME : PG_SAVE;     /* the SAVE button: SAVE, again = SONG, again = HOME */
+        if (p == PG_SAVE) np = page == PG_SAVE ? PG_SONG : page == PG_SONG ? PG_REC : page == PG_REC ? PG_HOME : PG_SAVE;     /* the SAVE button: SAVE, again = SONG, again = REC IN, again = HOME */
         page = np; dirty |= 3; hdr_key_valid = 0; gfx_reset(); }
     if (pressed >> BTN_OCT_DOWN & 1U) { set_bank((int)bank - 1); dirty |= 3; wave_slot = -1; }
     if (pressed >> BTN_OCT_UP & 1U) { set_bank((int)bank + 1); dirty |= 3; wave_slot = -1; }
     struct le_seq_status st; le_seq_status_get(&st);
     if (pressed >> BTN_PLAY & 1U) { if (st.state == LS_REC || st.state == LS_COUNTIN || st.state == LS_FREE) le_seq_rec(0); else if (st.state == LS_STOP) le_seq_play(); else le_seq_stop(); }     /* recording on: stop recording, keep playing */
-    if (pressed >> BTN_REC & 1U) { if (st.state == LS_REC || st.state == LS_COUNTIN || st.state == LS_FREE) le_seq_rec(0); else le_seq_rec(1); }
+    if (pressed >> BTN_REC & 1U && page == PG_REC) { if (le_rec_state()) rec_stop(now); else rec_start(now); }       /* on REC IN the REC button records the input */
+    else if (pressed >> BTN_REC & 1U) { if (st.state == LS_REC || st.state == LS_COUNTIN || st.state == LS_FREE) le_seq_rec(0); else le_seq_rec(1); }
     /* encoders: SELECT, ALGORITHM (zone of the sends on FX), K1..K4 = the four tiles */
     if (c.encoders[0]) page_select(page, c.encoders[0], now);
     if (c.encoders[1] && page == PG_FX && nz()) { step_az(c.encoders[1] > 0 ? 1 : -1); dirty |= 3; }
@@ -808,6 +845,7 @@ void groove_screen_control(void)
         uint32_t snd = le_sounding_keys(bank) & ((1UL << KEYS) - 1U);
         if (snd != sounding) { uint32_t d = snd ^ sounding; sounding = snd; leds_refresh(now); if ((page == PG_HOME || page == PG_SEL) && le_info()) for (unsigned k = 0; k < KEYS; ++k) if (d >> k & 1U) draw_strip_key(le_info(), 32, k); }
     }
+    if (page == PG_REC && gfx_idle() && now - last_rec_draw > 100U) { static uint8_t rs_last; unsigned rs = le_rec_state(); last_rec_draw = now; if (rs != rs_last) { rs_last = (uint8_t)rs; dirty |= 3; } else rec_meter(0); }
     if (msg_until && now > msg_until) { msg_until = 0; msg_text = ""; dirty |= 3; }
     if (dirty && gfx_idle()) { unsigned d = dirty; dirty = 0; last_draw = now; draw_page(d); leds_refresh(now); }
     else if (now - last_draw > 100U) {

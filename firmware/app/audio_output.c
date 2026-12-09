@@ -2,6 +2,8 @@
 #include "audio_output.h"
 #include "fm1_engine_control.h"
 #include "fm1_audio_io.h"
+#define LOFI_DECODE_ONLY
+#include "lofi_engine.h"
 
 static unsigned output_gain;
 static int32_t usb_pcm[FM1_BLOCK_WORDS] __attribute__((aligned(32)));
@@ -26,6 +28,7 @@ FM1_AUDIO_CODE void fm1_output_mix(int32_t *output)
 
     uint16_t usb_gain[2] = {0, 0};
     int usb_frames = fm1_usb_audio_read(usb_pcm, FM1_BLOCK_FRAMES, usb_gain);
+    if (usb_frames == FM1_BLOCK_FRAMES) le_rec_feed(usb_pcm, FM1_BLOCK_FRAMES);       /* the USB-C audio (a phone) as it arrives, before the host volume: the recorder taps it */
     unsigned left = ((unsigned)usb_gain[0] * output_gain) >> 7;
     unsigned right = ((unsigned)usb_gain[1] * output_gain) >> 7;
     /* Accumulate USB before clipping, then add Bluetooth.

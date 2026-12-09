@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "fm1.h"
 #include "fm1_device.h"
 #include "lofi_ui.c"
@@ -37,7 +38,9 @@ static void ppm(const char *p) {
     for (int i = 0; i < 240 * 240; i++) { uint16_t c = fb[i]; unsigned char rgb[3] = {(unsigned char)((c >> 11) << 3), (unsigned char)(((c >> 5) & 63) << 2), (unsigned char)((c & 31) << 3)}; fwrite(rgb, 1, 3, f); }
     fclose(f);
 }
-static void tick(unsigned n) { int32_t blk[256]; while (n--) { ms += 33; for (int i = 0; i < 11; i++) le_render(blk, 128); calls_tick = px_tick = 0; groove_screen_control(); if (calls_tick > calls_max) calls_max = calls_tick; if (px_tick > px_max) px_max = px_tick; calls_total += calls_tick; } }
+static double usb_amp, usb_t;      /* the phone on the USB-C port: a 440 Hz tone of this amplitude (0 = silence) */
+static void usb_block(void) { int32_t u[256]; for (int i = 0; i < 128; i++) { int32_t v = (int32_t)(usb_amp * 8388607 * sin(2 * 3.14159265358979 * 440 * usb_t)); usb_t += 1.0 / 44100; u[2 * i] = u[2 * i + 1] = v; } le_rec_feed(u, 128); }
+static void tick(unsigned n) { int32_t blk[256]; while (n--) { ms += 33; for (int i = 0; i < 11; i++) { le_render(blk, 128); usb_block(); } calls_tick = px_tick = 0; groove_screen_control(); if (calls_tick > calls_max) calls_max = calls_tick; if (px_tick > px_max) px_max = px_tick; calls_total += calls_tick; } }
 static int sender_link(void *c, const uint8_t *msg, size_t n, uint8_t *reply, size_t *rn) {
     (void)c; last_reply_n = 0; lofi_sysex(msg, n); tick(1);
     if (last_reply_n) { memcpy(reply, last_reply, last_reply_n); *rn = last_reply_n; } else *rn = 0;
@@ -149,6 +152,20 @@ int main(int argc, char **argv) {
         turn(2, 1); CHECK(st.song_on == 0, "SONG starts off"); tick(2); le_seq_status_get(&st); CHECK(st.song_on == 1, "K1 turns SONG on"); shot("song");
         turn(0, -1); tick(2); CHECK(le_song_len() == 3, "SELECT left removes the selected step (%u)", le_song_len());
         le_song_set_on(0); } }
+    { /* REC IN: the SAVE button three times; USB-C audio is recorded, the new zone is chopped as chosen */
+      le_chop_off(); press_btn(9); CHECK(page == PG_REC, "SAVE button (from SONG): REC IN page (page %d)", page);
+      turn(2, 1); CHECK(rec_style == 1, "K1: style SP-1200"); turn(2, -1); CHECK(rec_style == 0, "K1: style CLEAN");
+      turn(3, 1); CHECK(rec_trig == 2, "K2: start on MEDIUM sound"); turn(3, -1); CHECK(rec_trig == 1 && rec_after == 4, "K2: start on LOW sound, after the take = HITS");
+      struct le_seq_status s0; le_seq_status_get(&s0); unsigned slots0 = le_info()->n_slots;
+      turn(4, 1); tick(40); CHECK(le_rec_state() == 1, "K3 right arms the recording (state %u)", le_rec_state()); shot_now("rec_armed");
+      for (int b = 0; b < 6; b++) { usb_amp = 0.6; tick(7); usb_amp = 0; tick(7); if (b == 2) shot_now("rec_on"); }
+      CHECK(le_rec_state() == 2 && le_rec_frames() > 16000, "sound on the USB-C input started the take (%u frames)", le_rec_frames());
+      press_btn(13); tick(3); le_seq_status_get(&st); CHECK(le_rec_state() == 0 && st.state == s0.state, "the REC button on this page stops the input recording, not the sequencer");
+      CHECK(le_info()->n_slots == slots0 + 1 && le_rec_slot() == (int)slots0, "a new zone: slot %d of %u", le_rec_slot(), le_info()->n_slots);
+      CHECK(page == PG_EDIT && az == le_rec_slot() && bank == le_info()->slot[az].lo / 32, "the new zone is selected on the EDIT page (page %d, az %d, bank %u)", page, az, bank);
+      CHECK(chop_on() && le_chop_count() >= 2 && chop_mode == 4, "chopped by transient detection after the take: %u regions", le_chop_count());
+      tick(60); { int lit = 0; for (int k = 0; k < 27; k++) lit += led[14 + k]; CHECK(lit == (int)le_chop_count(), "one key LED per chop (%d)", lit); } shot("rec_done");
+      le_chop_off(); }
     printf("screen work per control tick: at most %lu calls, %lu pixels (all ticks of the run: %lu calls)\n", calls_max, px_max, calls_total);
     CHECK(calls_max <= 60 && px_max <= 13000, "no single control tick draws more than 60 screen calls / 13000 pixels (it was 385 calls / 92573 pixels)");
     printf("%s (%d failures)\n", fails ? "SOME CHECKS FAILED" : "ALL CHECKS PASSED", fails);

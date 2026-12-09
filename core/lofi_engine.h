@@ -111,4 +111,17 @@ unsigned le_settings_export(uint8_t *buf, unsigned cap);  /* zone settings, fx, 
 int le_settings_import(const uint8_t *buf, unsigned n);
 /* audio side: adds nothing, writes FM1_BLOCK_FRAMES stereo frames of signed Q23 */
 void le_render(int32_t *out, unsigned frames);
+/* ---- live recording of the USB-C audio (a phone) into a new zone "REC"; RAM only, at most le_rec_max_frames() frames (10 s) ---- */
+void le_rec_feed(const int32_t *pcm, unsigned frames);   /* audio side: stereo Q23 at 44.1 kHz, once per output block */
+int  le_rec_begin(unsigned threshold, unsigned style);    /* threshold 0 = at once, 1..127 = armed: starts at the first sound above that level (0.1 s before it is kept); style 0 = clean 16 kHz, 1 = SP-1200 grit (26.04 kHz hold, 12 bit, no filters); < 0 no pack / busy / no slot or bank */
+int  le_rec_stop(void);                                  /* ends it; returns the REC zone's slot, < 0 = nothing recorded */
+void le_rec_poll(void);                                  /* control side, every tick: encode, ends a full take itself */
+unsigned le_rec_state(void);                             /* 0 idle, 1 armed, 2 recording */
+uint32_t le_rec_frames(void);
+uint32_t le_rec_takes(void);
+unsigned le_rec_overrun(void);
+unsigned le_rec_level(void);                             /* peak since the last call, 0..127 */
+int  le_rec_slot(void);                                  /* the REC zone's slot, -1 = none */
+unsigned le_rec_max_frames(void);
+const uint8_t *le_slot_data(unsigned slot);              /* the superblocks of a zone (flash pack or the RAM take) */
 #endif

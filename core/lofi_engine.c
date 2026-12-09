@@ -17,6 +17,15 @@ typedef struct { uint8_t type, slot, key, vel; int32_t pitch_q8; } event_t;   /*
 static struct { int8_t slot; uint8_t n; uint32_t s[LE_CHOPS], e[LE_CHOPS]; } ch = { -1, 0, {0}, {0} };     /* the chop table, see le_chop_* */
 #define CHOP_MIN_FRAMES 32
 static struct { volatile uint8_t on; uint8_t n; uint32_t m[LE_CHOPS], b1; } lz;     /* lazy chop marks, see le_chop_mark_*: while it runs the zone plays forward */
+/* live recording (USB-C audio in) state; the data of the REC zone lives in RAM (everything else in the flash pack), see le_rec_* */
+enum { REC_SB_MAX = 250, REC_RING = 4096, REC_PRE = 1600, REC_STEP = 180634 };      /* 250 superblocks = 10 s; ring 0.25 s; pre-roll 0.1 s; 44.1 kHz / 16 kHz in Q16 */
+static uint8_t rec_data[REC_SB_MAX * LOFI_SUPER_BYTES];
+static struct {
+    volatile uint8_t state; uint8_t cstate, have, full, style; int ps; int16_t thr; uint32_t p1, p2; int32_t y26;            /* state: what the audio side feeds (0 idle 1 armed 2 recording); ps: the REC zone's slot = the pack's slot count */
+    volatile uint16_t w, r; volatile uint8_t overrun; volatile int32_t peak; int16_t ring[REC_RING]; int64_t acc; uint32_t need;
+    int16_t blk[LOFI_SUPER], pre[REC_PRE]; unsigned nblk, nsb, pre_n, pre_w; uint32_t frames, takes; int32_t es[8]; unsigned eprev;
+} rec;
+static FM1_AUDIO_CODE const uint8_t *slot_data(unsigned slot);
 static FM1_AUDIO_CODE int chop_is(unsigned slot) { return ch.n && (int)slot == ch.slot; }
 typedef struct {
     uint8_t active, released, fast, oneshot, loop, rev, key, vel, stage; uint16_t slot;
@@ -103,7 +112,7 @@ static void tables_init(void)
 }
 void le_init(void)
 {
-    memset(&g, 0, sizeof g); memset(&q, 0, sizeof q); memset(&ar, 0, sizeof ar); ar.rnd = 12345; ar.cur = -1; ch.slot = -1; ch.n = 0;
+    memset(&g, 0, sizeof g); memset(&rec, 0, sizeof rec); rec.ps = -1; memset(&q, 0, sizeof q); memset(&ar, 0, sizeof ar); ar.rnd = 12345; ar.cur = -1; ch.slot = -1; ch.n = 0;
     q.freemode = 1; q.bpm = 140; q.quant = 2; q.metro = 1; q.countin = 1; q.beats = 4; for (unsigned p = 0; p < LS_PATTERNS; p++) q.bars[p] = 2;
     g.scale = 4; g.scale_root = 0;                      /* C minor until a pack says otherwise */
     g.punch_speed_q16 = 65536; g.gate_g = 32768; seq_calc(); tables_init(); fx_defaults(); le_set_speed(0); le_set_bend(0); le_set_level(100);
@@ -125,6 +134,7 @@ int le_bind(const uint8_t *pack, uint32_t bytes)
     memset(g.v, 0, sizeof g.v); q.state = LS_STOP; q.song_len = 0; q.song_on = 0; q.song_run = 0; memset((void *)q.count, 0, sizeof q.count); memset(q.held, 0, sizeof q.held); ar.n = 0; ar.cur = -1; g.punch = 0;
     if (!pack) return 0;
     if (lfp_parse(pack, bytes, &g.info)) return -1;
+    rec.state = 0; rec.cstate = 0; rec.have = 0; rec.ps = g.info.n_slots;       /* a new pack: the recording is gone, its slot is the next one */
     for (unsigned i = 0; i < LFP_SLOTS; i++) le_zone_defaults(i);
     g.last_valid = 0; g.pack = pack; g.bytes = bytes; le_set_scale(g.info.scale, g.info.scale_root); g.bound = 1; return 0;
 }
@@ -197,6 +207,8 @@ uint32_t le_sounding_keys(unsigned bank)
     return m;
 }
 const uint8_t *le_pack(void) { return g.bound ? g.pack : 0; }
+static FM1_AUDIO_CODE const uint8_t *slot_data(unsigned slot) { return rec.have && (int)slot == rec.ps ? rec_data : g.pack + g.info.slot[slot].offset; }
+const uint8_t *le_slot_data(unsigned slot) { return g.bound && slot < g.info.n_slots ? slot_data(slot) : 0; }
 
 /* ---------------- audio side: voices ---------------- */
 static FM1_AUDIO_CODE void decode_next(voice_t *v)
@@ -230,7 +242,7 @@ static FM1_AUDIO_CODE void start_voice(voice_t *v, const event_t *e)
     const lfp_slot_t *s = &g.info.slot[e->slot]; const le_zone_t *z = &g.zone[e->slot];
     v->active = 1; v->released = 0; v->slot = e->slot; v->key = e->key; v->vel = e->vel; v->age = ++g.age; v->stage = 0;
     v->oneshot = (s->flags & 4) != 0; v->loop = (s->flags & 1) && s->loop_end != LFP_NO_LOOP; v->rev = z->rev && !v->loop && !lz.on;
-    v->data = g.pack + s->offset; v->frames = s->frames; v->nsb = (s->frames + LOFI_SUPER - 1) / LOFI_SUPER; v->loop_start = s->loop_start; v->loop_end = s->loop_end;
+    v->data = slot_data(e->slot); v->frames = s->frames; v->nsb = (s->frames + LOFI_SUPER - 1) / LOFI_SUPER; v->loop_start = s->loop_start; v->loop_end = s->loop_end;
     v->start = z->start < s->frames ? z->start : 0; v->end = z->end && z->end <= s->frames ? z->end : s->frames; if (v->end <= v->start + 8) { v->start = 0; v->end = s->frames; }
     if (chop_is(e->slot)) { unsigned ci = e->key >= s->lo ? (unsigned)e->key - s->lo : 0; if (ci < ch.n) { v->start = ch.s[ci]; v->end = ch.e[ci]; } }     /* the key's region */
     v->pitch_q8 = v->target_q8 = e->pitch_q8; v->glide_q8 = 0; v->fast = 0; v->env = 0; v->d = 0; v->rbase = -1;
@@ -517,7 +529,7 @@ int le_chop_even(unsigned slot, unsigned n)
 }
 /* transient detection: the zone's audio is cut where it hits. Energy per ~5 ms window (|x| average), onset = the rise over the average of the 6 windows before it;
  * the n-1 strongest onsets (at least 60 ms apart, at least 1/8 of the strongest) become region starts, 10 ms early so the attack is kept. Region 0 always starts at the zone start. */
-enum { TR_WIN_MAX = 4096 };
+enum { TR_WIN_MAX = 2048 };
 static uint16_t tr_en[TR_WIN_MAX];
 int le_chop_transient(unsigned slot, unsigned n)
 {
@@ -527,7 +539,7 @@ int le_chop_transient(unsigned slot, unsigned n)
     unsigned nw = (b1 - b0) / W; if (nw < 8) return -3;
     { int16_t pcm[LOFI_SUPER]; unsigned wi = 0, cnt = 0; uint32_t acc = 0;
       for (uint32_t sb = b0 / LOFI_SUPER; sb * LOFI_SUPER < b1 && wi < nw; sb++) {
-        lofi_decode_super(g.pack + s->offset + sb * LOFI_SUPER_BYTES, pcm);
+        lofi_decode_super(slot_data(slot) + sb * LOFI_SUPER_BYTES, pcm);
         for (unsigned i = 0; i < LOFI_SUPER; i++) { uint32_t f = sb * LOFI_SUPER + i; if (f < b0) continue; if (f >= b1 || wi >= nw) break;
             int v = pcm[i]; acc += (uint32_t)(v < 0 ? -v : v); if (++cnt == W) { tr_en[wi++] = (uint16_t)(acc / W); acc = 0; cnt = 0; } } } }
     { uint16_t ring[6] = {0}; unsigned filled = 0, rs = 0; uint32_t sum = 0;       /* the rise over the recent average, in place */
@@ -830,10 +842,113 @@ FM1_AUDIO_CODE void le_render(int32_t *out, unsigned frames)
         out[i] = x < 0 ? -a : a;
     }
 }
+/* ---------------- live recording: the USB-C audio of a phone becomes a zone ----------------
+ * Audio side (le_rec_feed, once per block from the output mixer): stereo 44.1 kHz Q23 -> mono, box-filter decimation to 16 kHz int16 (every output sample is the
+ * average of the 2.756 input samples it covers), into a ring. Control side (le_rec_poll, every control tick): armed = wait for the first sound above the
+ * threshold (the 0.1 s before it is kept), then the ring is cut into 640-frame superblocks and each one is encoded (same LMS-ADPCM as a pack, independent
+ * superblocks) into RAM. le_rec_stop publishes the take as one more zone of the pack ("REC", 27 keys in a bank of its own) that plays, chops and loops like any
+ * other. The take is not saved: it is gone at power off or when another pack is bound. */
+static inline uint64_t rec_pen(const int32_t s[8]) { int64_t a = 0; for (int i = 4; i < 8; i++) a += (int64_t)s[i] * s[i]; int64_t v = (a >> 18) - 0x8ff; return v > 0 ? (uint64_t)(v * v) : 0; }
+static void rec_encode(const int16_t *in, uint8_t *sb)        /* one superblock, the encoder of lofi_codec.h with its state kept between calls */
+{
+    int32_t *s = rec.es; unsigned prev = rec.eprev; memset(sb, 0, LOFI_SUPER_BYTES);
+    for (int i = 0; i < 8; i++) { sb[2 * i] = (uint8_t)s[i]; sb[2 * i + 1] = (uint8_t)((uint16_t)s[i] >> 8); }
+    for (unsigned g2 = 0; g2 < 32; g2++) {
+        uint8_t *chunk = sb + 16 + (g2 / 16) * 88; unsigned gi = g2 % 16; uint64_t best = UINT64_MAX; int32_t bs[8]; uint8_t bc[LOFI_GROUP]; unsigned bsf = prev;
+        for (unsigned k = 0; k < 16; k++) {
+            unsigned sf = (k + prev) & 15; int32_t t[8]; memcpy(t, s, sizeof t); uint64_t rank = 0; uint8_t cc[LOFI_GROUP]; unsigned i;
+            for (i = 0; i < LOFI_GROUP; i++) {
+                int32_t pcm = in[g2 * LOFI_GROUP + i], pr = lofi_predict(t); unsigned bq = 0; int32_t be = 0x7fffffff;
+                for (unsigned qq = 0; qq < 4; qq++) { int32_t e = pcm - lofi_sat(pr + lofi_dqt[sf * 4 + qq]); if (e < 0) e = -e; if (e < be) { be = e; bq = qq; } }
+                int32_t res = lofi_dqt[sf * 4 + bq], rc = lofi_sat(pr + res); int64_t er = pcm - rc; rank += (uint64_t)(er * er) + rec_pen(t);
+                if (rank > best) break; cc[i] = (uint8_t)bq; lofi_update(t, rc, res); }
+            if (i == LOFI_GROUP && rank < best) { best = rank; memcpy(bs, t, sizeof t); memcpy(bc, cc, sizeof cc); bsf = sf; } }
+        prev = bsf; memcpy(s, bs, sizeof bs); chunk[80 + gi / 2] |= (uint8_t)(bsf << ((gi & 1) ? 0 : 4));
+        for (unsigned i = 0; i < LOFI_GROUP; i++) chunk[gi * 5 + (i >> 2)] |= (uint8_t)(bc[i] << (6 - 2 * (i & 3)));
+    }
+    rec.eprev = prev;
+}
+FM1_AUDIO_CODE void le_rec_feed(const int32_t *pcm, unsigned frames)
+{
+    if (!rec.state || !pcm) return;
+    for (unsigned i = 0; i < frames; i++) {
+        int32_t x = (pcm[2 * i] >> 9) + (pcm[2 * i + 1] >> 9); if (x > 32767) x = 32767; if (x < -32768) x = -32768;     /* (L + R) / 2 as int16 */
+        int32_t a = x < 0 ? -x : x; if (a > rec.peak) rec.peak = a;
+        if (rec.style) {                  /* SP-1200 grit: hold to 26.04 kHz, 12 bit, hold again to 16 kHz - no filters, so it aliases the way the machine did */
+            rec.p1 += 38697u; if (rec.p1 >= 65536u) { rec.p1 -= 65536u; rec.y26 = x & ~15; rec.p2 += 40264u;
+                if (rec.p2 >= 65536u) { rec.p2 -= 65536u; uint16_t nw = (uint16_t)((rec.w + 1) % REC_RING); if (nw == rec.r) rec.overrun = 1; else { rec.ring[rec.w] = (int16_t)rec.y26; rec.w = nw; } } }
+            continue; }
+        uint32_t w = 65536;
+        while (w) {
+            uint32_t take = w < rec.need ? w : rec.need; rec.acc += (int64_t)x * take; w -= take; rec.need -= take;
+            if (!rec.need) {
+                int32_t o = (int32_t)(rec.acc / REC_STEP); rec.acc = 0; rec.need = REC_STEP; uint16_t nw = (uint16_t)((rec.w + 1) % REC_RING);
+                if (nw == rec.r) rec.overrun = 1; else { rec.ring[rec.w] = (int16_t)o; rec.w = nw; }
+            }
+        }
+    }
+}
+static void rec_push(int16_t x);
+static void rec_publish(void)
+{
+    if (rec.frames < 800) { rec.have = 0; return; }       /* under 50 ms: nothing worth a zone */
+    unsigned ps = (unsigned)rec.ps, bank_n = 0; for (unsigned i = 0; i < ps; i++) if ((unsigned)g.info.slot[i].lo / 32 + 1 > bank_n) bank_n = (unsigned)g.info.slot[i].lo / 32 + 1;
+    lfp_slot_t *t = &g.info.slot[ps]; memset(t, 0, sizeof *t); t->frames = rec.frames; t->loop_start = 0; t->loop_end = LFP_NO_LOOP; t->lo = (uint8_t)(bank_n * 32); t->hi = (uint8_t)(t->lo + 26); t->root = t->lo; t->flags = 4;
+    memcpy(t->name, "REC", 4); le_zone_defaults(ps); g.zone[ps].oct = 0; rec.have = 1; g.info.n_slots = (uint16_t)(ps + 1);      /* n_slots last: the audio side sees a whole zone */
+}
+int le_rec_begin(unsigned threshold, unsigned style)     /* threshold: 0 = start at once, 1..127 = wait for a sound above that level; style 0 clean, 1 SP-1200 grit */
+{
+    if (!g.bound) return -1; if (rec.state || rec.cstate) return -2;
+    unsigned ps = (unsigned)rec.ps; if (ps >= LFP_SLOTS) return -3;
+    unsigned bank_n = 0; for (unsigned i = 0; i < ps; i++) if ((unsigned)g.info.slot[i].lo / 32 + 1 > bank_n) bank_n = (unsigned)g.info.slot[i].lo / 32 + 1; if (bank_n > 7) return -4;
+    if (rec.have) { le_zone_cut(ps); if (ch.slot == (int)ps) le_chop_off(); rec.have = 0; g.info.n_slots = (uint16_t)ps; }       /* a new take replaces the last one */
+    rec.nblk = rec.nsb = rec.pre_n = rec.pre_w = 0; rec.frames = 0; rec.full = 0; rec.w = rec.r = 0; rec.overrun = 0; rec.peak = 0; rec.acc = 0; rec.need = REC_STEP; rec.style = style ? 1 : 0; rec.p1 = rec.p2 = 0; rec.y26 = 0;
+    static const int32_t init[8] = {0, 0, 0, 0, 0, 0, -8192, 16384}; memcpy(rec.es, init, sizeof init); rec.eprev = 0;
+    rec.thr = (int16_t)(threshold * 256); rec.cstate = threshold ? 1 : 2; rec.state = rec.cstate; return 0;
+}
+static void rec_push(int16_t x)
+{
+    rec.blk[rec.nblk++] = x; rec.frames++;
+    if (rec.nblk == LOFI_SUPER) {
+        rec_encode(rec.blk, rec_data + rec.nsb * LOFI_SUPER_BYTES); rec.nsb++; rec.nblk = 0;
+        if (rec.nsb >= REC_SB_MAX) { rec.state = 0; rec.full = 1; }       /* the buffer is full: the audio side stops feeding, poll ends the take */
+    }
+}
+static void rec_sample(int16_t x)
+{
+    if (rec.cstate == 1) {
+        rec.pre[rec.pre_w] = x; rec.pre_w = (rec.pre_w + 1) % REC_PRE; if (rec.pre_n < REC_PRE) rec.pre_n++;
+        if ((x < 0 ? -x : x) >= rec.thr) { rec.cstate = 2; unsigned n = rec.pre_n, st = (rec.pre_w + REC_PRE - n) % REC_PRE; for (unsigned k = 0; k < n && !rec.full; k++) rec_push(rec.pre[(st + k) % REC_PRE]); }
+    } else if (rec.cstate == 2 && !rec.full) rec_push(x);
+}
+int le_rec_stop(void)                          /* ends the take: the zone appears (returns its slot), or < 0 when there was nothing to keep */
+{
+    if (!rec.cstate) return -1;
+    rec.state = 0; unsigned was = rec.cstate;
+    while (rec.r != rec.w) { int16_t x = rec.ring[rec.r]; rec.r = (uint16_t)((rec.r + 1) % REC_RING); rec_sample(x); }
+    rec.cstate = 0;
+    if (was != 2 || !rec.frames) return -2;
+    if (rec.nblk) { for (unsigned i = rec.nblk; i < LOFI_SUPER; i++) rec.blk[i] = 0; if (rec.nsb < REC_SB_MAX) { rec_encode(rec.blk, rec_data + rec.nsb * LOFI_SUPER_BYTES); rec.nsb++; } rec.nblk = 0; }
+    rec_publish(); if (!rec.have) return -3; rec.takes++; return rec.ps;
+}
+void le_rec_poll(void)                         /* every control tick while recording: encode what the audio side collected */
+{
+    if (!rec.cstate) return;
+    unsigned guard = 0; while (rec.r != rec.w && guard++ < 2048) { int16_t x = rec.ring[rec.r]; rec.r = (uint16_t)((rec.r + 1) % REC_RING); rec_sample(x); }
+    if (rec.full) le_rec_stop();
+}
+unsigned le_rec_state(void) { return rec.cstate; }                  /* 0 idle, 1 armed, 2 recording */
+uint32_t le_rec_frames(void) { return rec.frames; }                  /* 16 kHz frames taken so far */
+uint32_t le_rec_takes(void) { return rec.takes; }                    /* counts finished takes (the UI sees a new one) */
+unsigned le_rec_overrun(void) { return rec.overrun; }                /* the encoder fell behind: samples were dropped */
+unsigned le_rec_level(void) { int32_t p = rec.peak; rec.peak = 0; return (unsigned)(p >> 8 > 127 ? 127 : p >> 8); }     /* peak since the last call, 0..127 */
+int le_rec_slot(void) { return rec.have ? rec.ps : -1; }
+unsigned le_rec_max_frames(void) { return REC_SB_MAX * LOFI_SUPER; }
+
 /* ---------------- settings of the bound pack: zone controls, fx, arp, master ---------------- */
 unsigned le_settings_export(uint8_t *b, unsigned cap)
 {
-    unsigned n = g.bound ? g.info.n_slots : 0, o = 0; if (cap < 6 + n * 24 + 32) return 0;
+    unsigned n = g.bound ? (unsigned)rec.ps : 0, o = 0; if (cap < 6 + n * 24 + 32) return 0;      /* the pack's zones only: the REC zone is RAM only */
     b[o++] = 'L'; b[o++] = 'F'; b[o++] = 'S'; b[o++] = 'T'; b[o++] = 2; b[o++] = (uint8_t)n;
     for (unsigned i = 0; i < n; i++) {
         const le_zone_t *z = &g.zone[i];
@@ -843,7 +958,7 @@ unsigned le_settings_export(uint8_t *b, unsigned cap)
     }
     for (unsigned f = 0; f < FX_COUNT; f++) for (unsigned k = 0; k < 4; k++) b[o++] = g.fx[f][k];
     b[o++] = g.arp.on; b[o++] = g.arp.rate; b[o++] = g.arp.dir; b[o++] = g.arp.range; b[o++] = g.arp.gate; b[o++] = (uint8_t)le_get_level(); b[o++] = g.scale; b[o++] = g.scale_root;
-    if (ch.n && o + 4 + 8u * ch.n <= cap) {                       /* trailer: 'C' 'H', slot, n, then start / end of every region; an older firmware ignores it */
+    if (ch.n && ch.slot < rec.ps && o + 4 + 8u * ch.n <= cap) {                       /* trailer: 'C' 'H', slot, n, then start / end of every region; an older firmware ignores it */
         b[o++] = 'C'; b[o++] = 'H'; b[o++] = (uint8_t)ch.slot; b[o++] = ch.n;
         for (unsigned i = 0; i < ch.n; i++) { for (unsigned k = 0; k < 4; k++) b[o++] = (uint8_t)(ch.s[i] >> (8 * k)); for (unsigned k = 0; k < 4; k++) b[o++] = (uint8_t)(ch.e[i] >> (8 * k)); }
     }
@@ -852,7 +967,7 @@ unsigned le_settings_export(uint8_t *b, unsigned cap)
 int le_settings_import(const uint8_t *b, unsigned len)
 {
     if (len < 6 || b[0] != 'L' || b[1] != 'F' || b[2] != 'S' || b[3] != 'T' || b[4] != 2 || !g.bound) return -1;
-    unsigned n = b[5], o = 6; if (n != g.info.n_slots || len < o + n * 24 + 24) return -2;
+    unsigned n = b[5], o = 6; if (n != (unsigned)rec.ps || len < o + n * 24 + 24) return -2;
     for (unsigned i = 0; i < n; i++) {
         le_zone_t *z = &g.zone[i];
         z->a = b[o++] & 127; z->d = b[o++] & 127; z->s = b[o++] & 127; z->r = b[o++] & 127; z->lfo_rate = b[o++] & 127; z->lfo_depth = b[o++] & 127; z->lfo_shape = b[o++] & 3; z->lfo_target = b[o++] % 3;
@@ -864,7 +979,7 @@ int le_settings_import(const uint8_t *b, unsigned len)
     g.arp.on = b[o++] & 1; g.arp.rate = b[o++] & 3; g.arp.dir = b[o++] & 3; g.arp.range = b[o] < 1 || b[o] > 4 ? 2 : b[o]; o++; g.arp.gate = b[o] < 5 || b[o] > 100 ? 60 : b[o]; o++;
     le_set_level(b[o++]); le_set_scale(b[o] > 7 ? 0 : b[o], b[o + 1] % 12); o += 2;
     ch.n = 0; ch.slot = -1;
-    if (len >= o + 4 && b[o] == 'C' && b[o + 1] == 'H' && b[o + 2] < g.info.n_slots && b[o + 3] >= 1 && b[o + 3] <= LE_CHOPS && len >= o + 4 + 8u * b[o + 3]) {     /* chop trailer; a bad one is dropped, the rest of the settings stand */
+    if (len >= o + 4 && b[o] == 'C' && b[o + 1] == 'H' && b[o + 2] < (unsigned)rec.ps && b[o + 3] >= 1 && b[o + 3] <= LE_CHOPS && len >= o + 4 + 8u * b[o + 3]) {     /* chop trailer; a bad one is dropped, the rest of the settings stand */
         const unsigned sl = b[o + 2], cn = b[o + 3]; const uint32_t frames = g.info.slot[sl].frames; uint32_t ss[LE_CHOPS], ee[LE_CHOPS]; unsigned ok = g.info.slot[sl].lo != g.info.slot[sl].hi && cn <= (unsigned)(g.info.slot[sl].hi - g.info.slot[sl].lo + 1), p = o + 4;
         for (unsigned i = 0; i < cn; i++) { ss[i] = ee[i] = 0; for (unsigned k = 0; k < 4; k++) ss[i] |= (uint32_t)b[p++] << (8 * k); for (unsigned k = 0; k < 4; k++) ee[i] |= (uint32_t)b[p++] << (8 * k); if (ee[i] > frames || ss[i] + CHOP_MIN_FRAMES > ee[i]) ok = 0; }
         if (ok) { for (unsigned i = 0; i < cn; i++) { ch.s[i] = ss[i]; ch.e[i] = ee[i]; } ch.slot = (int8_t)sl; ch.n = (uint8_t)cn; }
