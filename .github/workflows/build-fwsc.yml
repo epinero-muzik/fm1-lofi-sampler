@@ -96,6 +96,31 @@ jobs:
             .\target\release\fm1-live.exe --fwsc $fw --shot $ms 2>&1 | Select-Object -Last 5
             if (Test-Path work\panel.ppm) { python "$env:RUNNER_TEMP\p2p.py" work\panel.ppm "t$ms" } else { "no panel at $ms ms" }
           }
+          $env:FM1_BENCH_PCS = '1'
+          "=== bench with pc sampling"
+          $out = .\target\release\fm1-live.exe --fwsc $fw --bench 4000 2>&1
+          $out | Select-Object -Last 45
+          $elf = (Get-ChildItem "$env:GITHUB_WORKSPACE\firmware\build" -Recurse -Filter sdk.elf | Select-Object -First 1).FullName
+          & "$env:FM1_TC\bin\llvm-nm.exe" -n $elf | Out-File -Encoding ascii "$env:RUNNER_TEMP\syms.txt"
+          $pyr = @'
+          import re, sys, bisect
+          syms = []
+          for l in open(sys.argv[1]):
+              p = l.split()
+              if len(p) == 3 and p[1] in 'tTwWnN':
+                  syms.append((int(p[0], 16), p[2]))
+          syms.sort()
+          keys = [a for a, _ in syms]
+          for l in open(sys.argv[2], errors='ignore'):
+              m = re.findall(r'\b(?:0x)?([0-9a-f]{8})\b', l)
+              for h in m[:1]:
+                  a = int(h, 16)
+                  i = bisect.bisect_right(keys, a) - 1
+                  if i >= 0 and a - syms[i][0] < 0x10000: print('PC', h, syms[i][1], '+', a - syms[i][0], '|', l.strip()[:90])
+          '@
+          Set-Content "$env:RUNNER_TEMP\resolve.py" $pyr
+          $out | Out-File -Encoding ascii "$env:RUNNER_TEMP\bench.txt"
+          python "$env:RUNNER_TEMP\resolve.py" "$env:RUNNER_TEMP\syms.txt" "$env:RUNNER_TEMP\bench.txt" | Select-Object -First 40
           Pop-Location
       - name: Collect build report
         if: always()
