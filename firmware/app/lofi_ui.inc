@@ -592,7 +592,7 @@ static void draw_vis(void)
 {
     const lfp_info_t *in = le_info(); char b[32]; unsigned n; le_zone_t *z = le_zone((unsigned)az);
     if (!in && page != PG_GLO && page != PG_SEQ && page != PG_SONG) {
-        draw_text(8, 60, 2, "NO PACK", COL_FG, COL_BG); draw_text(8, 90, 1, "OPEN THE LOFI APP ON YOUR PHONE", COL_DIM, COL_BG); draw_text(8, 104, 1, "AND SEND A SAMPLE PACK OVER", COL_DIM, COL_BG); draw_text(8, 118, 1, "BLUETOOTH", COL_DIM, COL_BG); draw_text(8, 132, 1, "OR PRESS SAVE THREE TIMES", COL_ACC, COL_BG); draw_text(8, 144, 1, "TO RECORD FROM USB-C", COL_ACC, COL_BG); return;
+        draw_text(8, 60, 2, "NO PACK", COL_FG, COL_BG); draw_text(8, 92, 1, "PRESS SAVE THREE TIMES", COL_ACC, COL_BG); draw_text(8, 106, 1, "TO RECORD FROM USB-C", COL_ACC, COL_BG); return;
     }
     switch (page) {
     case PG_HOME: draw_strip(in, 32); draw_zone_line(58); draw_wave(74, 70, 0); break;
