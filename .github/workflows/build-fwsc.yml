@@ -1,8 +1,11 @@
 name: build-fwsc
 # Builds CHOPBOX OS (FM1_OFFICIAL_OPEN.fwsc) on a Windows machine at GitHub.
-# Start it from the Actions tab: "build-fwsc" -> "Run workflow".
+# Runs on every push to chopbox-os that touches firmware/.
 on:
   workflow_dispatch:
+  push:
+    branches: [chopbox-os]
+    paths: ['.github/workflows/build-fwsc.yml', 'firmware/**']
 jobs:
   build:
     runs-on: windows-latest
