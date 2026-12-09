@@ -63,7 +63,7 @@ jobs:
           }
           "IMAGE TOTAL $tot (limit 453921)"
           "--- biggest symbols (hex size, type, name)"
-          & "$bin\llvm-nm.exe" --print-size --size-sort $elf | Select-Object -Last 40
+          & "$bin\llvm-nm.exe" --print-size --size-sort $elf | Select-Object -Last 120
       - name: Collect build report
         if: always()
         shell: pwsh
