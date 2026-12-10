@@ -828,7 +828,7 @@ void groove_screen_control(void)
     for (unsigned p = 0; p < PG_COUNT; ++p) if (p != PG_SONG && p != PG_REC && pressed >> page_btn[p] & 1U) {
         uint8_t np = (page == p && p != PG_HOME) ? PG_HOME : (uint8_t)p;
         if (p == PG_SAVE) np = page == PG_SAVE ? PG_SONG : page == PG_SONG ? PG_REC : page == PG_REC ? PG_HOME : PG_SAVE;     /* the SAVE button: SAVE, again = SONG, again = REC IN, again = HOME */
-        if (np == PG_REC && !le_info()) le_bind(empty_pack, LFP_HEADER_BYTES);      /* no pack yet: an empty one, so a take can be recorded without a phone */
+        if ((np == PG_REC || np == PG_SEQ || np == PG_SONG) && !le_info()) le_bind(empty_pack, LFP_HEADER_BYTES);      /* no pack yet: an empty one, so a take can be recorded without a phone */
         page = np; dirty |= 3; hdr_key_valid = 0; gfx_reset(); }
     if (pressed >> BTN_OCT_DOWN & 1U) { set_bank((int)bank - 1); dirty |= 3; wave_slot = -1; }
     if (pressed >> BTN_OCT_UP & 1U) { set_bank((int)bank + 1); dirty |= 3; wave_slot = -1; }
