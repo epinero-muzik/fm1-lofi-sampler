@@ -44,7 +44,7 @@ static int sender_link(void *c, const uint8_t *msg, size_t n, uint8_t *reply, si
     return 0;
 }
 static void press_btn(unsigned b) { ctl.buttons = 1u << b; tick(1); ctl.buttons = 0; tick(2); }
-static void turn(unsigned enc, int d) { ctl.encoders[enc] = (int16_t)d; tick(1); }
+static void turn(unsigned enc, int d) { ctl.encoders[enc] = (int16_t)d; tick(1); tick(3); }   /* the three extra ticks let a held lone notch through (the bleed filter) */
 static int led_buttons_on(void) { int n = 0; for (int i = 2; i <= 11; i++) n += led[i]; return n; }
 static void shot(const char *name) { tick(60); char p[64]; snprintf(p, sizeof p, "shot_%s.ppm", name); ppm(p); }
 int main(int argc, char **argv) {
