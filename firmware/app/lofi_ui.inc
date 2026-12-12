@@ -841,7 +841,7 @@ void groove_screen_control(void)
     if (c.encoders[1] && page == PG_FX && nz()) { step_az(c.encoders[1] > 0 ? 1 : -1); dirty |= 3; }
     {   /* the FM-1's encoders bleed into a neighbour: turning one first nudges another by a single notch. A lone single notch after a pause is held for a moment; if a
          * different encoder then moves, the older held notch was the bleed and is dropped; otherwise it is applied (a slow real turn only lags by ENC_HOLD ms) */
-        enum { ENC_HOLD = 70, ENC_IDLE = 300 };
+        enum { ENC_HOLD = 160, ENC_IDLE = 300 };
         static int8_t held[4]; static uint32_t held_t[4], last_t[4];
         int d[4];
         for (unsigned k = 0; k < 4; ++k) {
