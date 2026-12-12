@@ -173,6 +173,14 @@ static void lazy_finish(unsigned n, uint32_t now);
 static void rec_start(uint32_t now); static void rec_stop(uint32_t now);
 static int chop_on(void) { return le_chop_slot() == az && le_chop_count() > 0; }
 static unsigned chop_idx(void) { unsigned c = le_chop_count(); return c && chop_sel >= c ? c - 1 : chop_sel; }
+/* ---- temporary diagnostic: the last raw/applied encoder events, shown on an empty SEQ page ---- */
+static char dbg_ln[6][16]; static uint32_t dbg_prev_t;
+static void dbg_ev(char tag, unsigned k, int d, uint32_t dt)
+{
+    for (unsigned i = 5; i; --i) memcpy(dbg_ln[i], dbg_ln[i - 1], 16);
+    char *o = dbg_ln[0]; unsigned n = 0; o[n++] = tag; o[n++] = ' '; o[n++] = 'K'; o[n++] = (char)('1' + k); o[n++] = d < 0 ? '-' : '+'; unsigned a = (unsigned)(d < 0 ? -d : d); o[n++] = (char)('0' + (a > 9 ? 9 : a)); o[n++] = ' ';
+    if (dt > 9999) dt = 9999; char t[5]; unsigned m = 0; do { t[m++] = (char)('0' + dt % 10); dt /= 10; } while (dt); while (m) o[n++] = t[--m]; o[n] = 0; if (page == PG_SEQ) dirty |= 3;
+}
 static void say(const char *t, uint32_t now) { msg_text = t; msg_until = now + 1800U; dirty |= 2; }
 
 /* ---- persistence: the last two sectors of the partition keep the loops and the settings of the pack: 'LFPS', pack crc, lengths, crc, payload ---- */
@@ -550,7 +558,7 @@ static void seq_draw(int c0, int c1, int playhead)
         seq_cfill(x0, ry, 1, rhh, 0xffff, c0, c1);      /* the start of a note is a white tick */
         if (wrap) { int xw = 10 + (int)((uint64_t)wrap * 220 / L); if (xw < 12) xw = 12; seq_cfill(10, ry, xw - 10, rhh, col, c0, c1); } }       /* a note held over the loop point continues at the start */
     if (playhead && st.state) { seq_ph = 10 + (int)((uint64_t)st.tick * 220 / L); seq_cfill(seq_ph, 30, 2, H, 0xffff, c0, c1); } else seq_ph = -1;
-    if (!cnt && c0 <= 40 && c1 >= 200) draw_text(40, 80, 1, "EMPTY  PRESS REC AND PLAY", COL_DIM, COL_BG);
+    if (!cnt && c0 <= 40 && c1 >= 200) { draw_text(40, 110, 1, "EMPTY  PRESS REC AND PLAY", COL_DIM, COL_BG); for (unsigned i = 0; i < 6; ++i) draw_text(14, 34 + i * 12, 1, dbg_ln[i][0] ? dbg_ln[i] : "-", dbg_ln[i][0] == 'A' ? COL_ACC : COL_FG, COL_BG); }
 }
 static void seq_playhead(void)               /* move the playhead without redrawing the roll */
 {
@@ -847,6 +855,7 @@ void groove_screen_control(void)
         for (unsigned k = 0; k < 4; ++k) {
             d[k] = c.encoders[2 + k];
             if (!d[k]) continue;
+            dbg_ev('r', k, d[k], now - dbg_prev_t); dbg_prev_t = now;
             if (held[k]) { d[k] += held[k]; held[k] = 0; }
             else if ((d[k] == 1 || d[k] == -1) && (uint32_t)(now - last_t[k]) > ENC_IDLE) {
                 int recent = 0; for (unsigned j = 0; j < 4; ++j) if (j != k && real_t[j] && (uint32_t)(now - real_t[j]) < ENC_RECENT) recent = 1;
@@ -858,7 +867,7 @@ void groove_screen_control(void)
             if (j != k && held[j] && held_t[j] <= held_t[k] && (j < k || held_t[j] < held_t[k])) held[j] = 0;      /* two held at once: the older one is the bleed */
         for (unsigned k = 0; k < 4; ++k) if (d[k]) for (unsigned j = 0; j < 4; ++j) if (j != k && held[j] && (uint32_t)(now - held_t[j]) < ENC_HOLD) held[j] = 0;   /* a real turn moved another: drop the held one */
         for (unsigned k = 0; k < 4; ++k) if (held[k] && (uint32_t)(now - held_t[k]) >= ENC_HOLD) { d[k] += held[k]; held[k] = 0; }
-        for (unsigned k = 0; k < 4; ++k) if (d[k]) { real_t[k] = now ? now : 1; page_adjust(page, k, d[k], now); }
+        for (unsigned k = 0; k < 4; ++k) if (d[k]) { real_t[k] = now ? now : 1; dbg_ev('A', k, d[k], 0); page_adjust(page, k, d[k], now); }
     }
     /* keys */
     uint32_t keys = c.keys & ((1UL << KEYS) - 1U), kd = keys ^ down_keys;
