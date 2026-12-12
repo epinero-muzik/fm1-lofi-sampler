@@ -841,21 +841,24 @@ void groove_screen_control(void)
     if (c.encoders[1] && page == PG_FX && nz()) { step_az(c.encoders[1] > 0 ? 1 : -1); dirty |= 3; }
     {   /* the FM-1's encoders bleed into a neighbour: turning one first nudges another by a single notch. A lone single notch after a pause is held for a moment; if a
          * different encoder then moves, the older held notch was the bleed and is dropped; otherwise it is applied (a slow real turn only lags by ENC_HOLD ms) */
-        enum { ENC_HOLD = 160, ENC_IDLE = 300 };
-        static int8_t held[4]; static uint32_t held_t[4], last_t[4];
+        enum { ENC_HOLD = 160, ENC_IDLE = 300, ENC_RECENT = 400 };
+        static int8_t held[4]; static uint32_t held_t[4], last_t[4], real_t[4];
         int d[4];
         for (unsigned k = 0; k < 4; ++k) {
             d[k] = c.encoders[2 + k];
             if (!d[k]) continue;
             if (held[k]) { d[k] += held[k]; held[k] = 0; }
-            else if ((d[k] == 1 || d[k] == -1) && (uint32_t)(now - last_t[k]) > ENC_IDLE) { held[k] = (int8_t)d[k]; held_t[k] = now; d[k] = 0; }
+            else if ((d[k] == 1 || d[k] == -1) && (uint32_t)(now - last_t[k]) > ENC_IDLE) {
+                int recent = 0; for (unsigned j = 0; j < 4; ++j) if (j != k && real_t[j] && (uint32_t)(now - real_t[j]) < ENC_RECENT) recent = 1;
+                if (!recent) { held[k] = (int8_t)d[k]; held_t[k] = now; }      /* a lone notch right after another knob was turned is that knob's bleed: dropped */
+                d[k] = 0; }
             last_t[k] = now;
         }
         for (unsigned k = 0; k < 4; ++k) if (held[k]) for (unsigned j = 0; j < 4; ++j)
             if (j != k && held[j] && held_t[j] <= held_t[k] && (j < k || held_t[j] < held_t[k])) held[j] = 0;      /* two held at once: the older one is the bleed */
         for (unsigned k = 0; k < 4; ++k) if (d[k]) for (unsigned j = 0; j < 4; ++j) if (j != k && held[j] && (uint32_t)(now - held_t[j]) < ENC_HOLD) held[j] = 0;   /* a real turn moved another: drop the held one */
         for (unsigned k = 0; k < 4; ++k) if (held[k] && (uint32_t)(now - held_t[k]) >= ENC_HOLD) { d[k] += held[k]; held[k] = 0; }
-        for (unsigned k = 0; k < 4; ++k) if (d[k]) page_adjust(page, k, d[k], now);
+        for (unsigned k = 0; k < 4; ++k) if (d[k]) { real_t[k] = now ? now : 1; page_adjust(page, k, d[k], now); }
     }
     /* keys */
     uint32_t keys = c.keys & ((1UL << KEYS) - 1U), kd = keys ^ down_keys;
