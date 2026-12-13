@@ -150,7 +150,7 @@ static const char *const page_name[PG_COUNT] = {"HOME", "FX", "SEL", "ENV", "LFO
 static const char *const fx_name[FX_COUNT] = {"REVERB", "DELAY", "CRUSH", "FILTER"};
 static const char *const punch_name[PN_COUNT] = {"REV", "DLY", "CRU", "DWN", "LPF", "HPF", "ST8", "S16", "STU", "HLF", "DBL", "STP"};
 static const char *const note_nm[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-static uint32_t last_rec_draw; static uint8_t page = PG_HOME, dirty = 3, bound_seen, unsaved, fx_sel, hdr_key_valid; static uint32_t hdr_key;
+static uint32_t redraw_at; static uint32_t last_rec_draw; static uint8_t page = PG_HOME, dirty = 3, bound_seen, unsaved, fx_sel, hdr_key_valid; static uint32_t hdr_key;
 static int az;                                                 /* the active zone: ENV, LFO, EDIT, FX sends and the waveform follow it */
 static uint8_t bank;     /* the zone of 27 keys the panel plays: OCT- / OCT+ switch it; note id = bank * 32 + key */
 static uint32_t down_keys, last_draw, upload_draw, msg_until; static uint64_t led_have; static uint8_t led_force = 1;
@@ -842,6 +842,7 @@ void groove_screen_control(void)
     {   /* the FM-1's encoders bleed into a neighbour: turning one first nudges another by a single notch. A lone single notch after a pause is held for a moment; if a
          * different encoder then moves, the older held notch was the bleed and is dropped; otherwise it is applied (a slow real turn only lags by ENC_HOLD ms) */
         enum { ENC_HOLD = 160, ENC_IDLE = 300, ENC_RECENT = 400 };
+        if (redraw_at && (int32_t)(now - redraw_at) >= 0) { redraw_at = 0; dirty |= 3; }      /* the engine applies a change a moment after the knob: draw once more so the screen shows it */
         static int8_t held[4]; static uint32_t held_t[4], last_t[4], real_t[4];
         int d[4];
         for (unsigned k = 0; k < 4; ++k) {
@@ -858,7 +859,7 @@ void groove_screen_control(void)
             if (j != k && held[j] && held_t[j] <= held_t[k] && (j < k || held_t[j] < held_t[k])) held[j] = 0;      /* two held at once: the older one is the bleed */
         for (unsigned k = 0; k < 4; ++k) if (d[k]) for (unsigned j = 0; j < 4; ++j) if (j != k && held[j] && (uint32_t)(now - held_t[j]) < ENC_HOLD) held[j] = 0;   /* a real turn moved another: drop the held one */
         for (unsigned k = 0; k < 4; ++k) if (held[k] && (uint32_t)(now - held_t[k]) >= ENC_HOLD) { d[k] += held[k]; held[k] = 0; }
-        for (unsigned k = 0; k < 4; ++k) if (d[k]) { real_t[k] = now ? now : 1; page_adjust(page, k, d[k], now); }
+        for (unsigned k = 0; k < 4; ++k) if (d[k]) { real_t[k] = now ? now : 1; page_adjust(page, k, d[k], now); redraw_at = now + 90; }
     }
     /* keys */
     uint32_t keys = c.keys & ((1UL << KEYS) - 1U), kd = keys ^ down_keys;
