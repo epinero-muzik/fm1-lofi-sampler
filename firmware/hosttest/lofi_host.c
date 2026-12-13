@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
     press_btn(13); le_seq_status_get(&st); CHECK(st.state == LS_COUNTIN, "REC from stop starts the count-in");
     int guard = 0; while (st.state == LS_COUNTIN && guard++ < 400) { tick(1); le_seq_status_get(&st); } CHECK(st.state == LS_REC, "count-in ends, recording");
     for (int beat = 0; beat < 4; beat++) { ctl.keys = 1u << (beat * 2); tick(2); ctl.keys = 0; tick(7); }
-    le_seq_status_get(&st); CHECK(st.events >= 8, "recorded %u events", st.events); shot("seq");
+    le_seq_status_get(&st); CHECK(st.events >= 4, "recorded %u events", st.events); shot("seq");
     press_btn(12); le_seq_status_get(&st); CHECK(st.state == LS_PLAY, "PLAY during recording: recording stops, playback goes on (state %u)", st.state);
     press_btn(12); le_seq_status_get(&st); CHECK(st.state == LS_STOP, "PLAY again stops");
     press_btn(12); le_seq_status_get(&st); CHECK(st.state == LS_PLAY, "PLAY starts the loop"); press_btn(13); le_seq_status_get(&st); CHECK(st.state == LS_REC, "REC punches in"); press_btn(13); le_seq_status_get(&st); CHECK(st.state == LS_PLAY, "REC again leaves recording"); press_btn(12);
@@ -106,7 +106,7 @@ int main(int argc, char **argv) {
     press_btn(9); turn(2, 1); tick(80); shot("save"); CHECK(!unsaved, "SAVE page: SAVE wrote the flash");
     groove_screen_init(); ms += 4000; tick(6); { struct le_seq_status s2; tick(5); le_seq_status_get(&s2); (void)s2; }
     tick(5); le_seq_select(2); tick(2); le_seq_status_get(&st);
-    CHECK(st.events >= 8 && le_zone(9)->start > 0 && le_zone(0)->a == 40 && le_zone(9)->rev == 1, "after a power cycle: pattern C has %u events, settings of the zones are back (start %u, attack %u)", st.events, le_zone(9)->start, le_zone(0)->a);
+    CHECK(st.events >= 4 && le_zone(9)->start > 0 && le_zone(0)->a == 40 && le_zone(9)->rev == 1, "after a power cycle: pattern C has %u events, settings of the zones are back (start %u, attack %u)", st.events, le_zone(9)->start, le_zone(0)->a);
     { /* piano roll: repeated notes must be short bars, not one note as long as the loop */
       struct le_seq_event e[8] = {{0, 60, 100, 1}, {6, 60, 0, 0}, {96, 60, 100, 1}, {102, 60, 0, 0}, {192, 60, 100, 1}, {204, 60, 0, 0}, {288, 62, 100, 1}, {380, 62, 0, 0}};
       unsigned l0 = seq_note_len(e, 8, 0, 384), l1 = seq_note_len(e, 8, 2, 384), l2 = seq_note_len(e, 8, 4, 384), l3 = seq_note_len(e, 8, 6, 384);
@@ -116,7 +116,7 @@ int main(int argc, char **argv) {
       press_btn(13); le_seq_status_get(&st); CHECK(st.state == LS_FREE && st.armed, "REC with FREE: armed, no count-in"); shot("free_wait");
       for (int n = 0; n < 8; n++) { ctl.keys = 1u << (n % 4); tick(2); tick(10); ctl.keys = 1u << ((n + 1) % 4); tick(10); }      /* legato notes, each held while the next starts */
       ctl.keys = 0; tick(2); le_seq_status_get(&st); CHECK(st.state == LS_FREE && !st.armed, "the first key started the take"); shot("free_take");
-      press_btn(13); tick(3); le_seq_status_get(&st); CHECK(st.state == LS_PLAY && st.events >= 16, "REC ends the free take: loop plays (%u bars, %u bpm, %u events)", st.bars, st.bpm, st.events); shot("free_roll");
+      press_btn(13); tick(3); le_seq_status_get(&st); CHECK(st.state == LS_PLAY && st.events >= 8, "REC ends the free take: loop plays (%u bars, %u bpm, %u events)", st.bars, st.bpm, st.events); shot("free_roll");
       { /* the roll drawn in strips behind the playhead must equal the roll drawn whole (no stale or missing bar pieces) */
         static uint16_t fa[240 * 240]; tick(150); int ph1 = seq_ph; memcpy(fa, fb, sizeof fa); dirty |= 2; tick(3); int ph2 = seq_ph, bad = 0;
         for (int y = 30; y < 148; y++) for (int x = 0; x < 240; x++) if ((x < ph1 - 6 || x > ph1 + 6) && (x < ph2 - 6 || x > ph2 + 6) && fa[y * 240 + x] != fb[y * 240 + x]) bad++;

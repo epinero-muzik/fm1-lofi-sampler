@@ -352,11 +352,12 @@ static FM1_AUDIO_CODE void seq_record(const event_t *e, int on)
     else {                                                  /* the release keeps the length of the played note, at least 6 ticks */
         int sh = q.off_shift[e->key], v = (int)t + sh, L = (int)q.loop_ticks; qt = (unsigned)(((v % L) + L) % L);
         int len = ((int)qt - (int)q.on_tick[e->key] + L) % L; if (len < 6) qt = (unsigned)(((int)q.on_tick[e->key] + 6) % L); }
+    int os = 0; if (on) { int sl = le_slot_for_note(e->key); os = sl >= 0 && (g.info.slot[sl].flags & 4); }      /* a one-shot (drum) hit ignores its release: one event, not two, so the pattern holds twice the hits */
     if (!on && !q.open_[e->key]) return;                     /* a release whose press was not recorded in this pass (key held before REC): nothing to close */
-    if (on) { unsigned no = 0; for (unsigned k = 0; k < 256; k++) no += q.open_[k]; if (q.count[p] + no + 2 > LS_MAX_EVENTS) return; }   /* keep room for the release of every open note */
+    if (on) { unsigned no = 0; for (unsigned k = 0; k < 256; k++) no += q.open_[k]; if (q.count[p] + no + (os ? 1 : 2) > LS_MAX_EVENTS) return; }   /* keep room for the release of every open note */
     else if (q.count[p] >= LS_MAX_EVENTS) return;
-    q.open_[e->key] = (uint8_t)on;
-    if (on) { q.off_shift[e->key] = (int8_t)clampi((int)qt - (int)t, -127, 127); q.on_tick[e->key] = (uint16_t)qt; }
+    q.open_[e->key] = (uint8_t)(on && !os);
+    if (on && !os) { q.off_shift[e->key] = (int8_t)clampi((int)qt - (int)t, -127, 127); q.on_tick[e->key] = (uint16_t)qt; }
     sev_t *s = &q.ev[p][q.count[p]]; s->tick = (uint16_t)qt; s->note = e->key; s->vel = e->vel; s->on = (uint8_t)on; s->fresh = 1; s->pass = q.pass_id;
     q.count[p]++;
     if (on) q.held[e->key] = 0;           /* a live note: its release is recorded, not played back */
