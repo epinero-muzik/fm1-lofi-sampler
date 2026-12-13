@@ -898,7 +898,7 @@ static void rec_publish(void)
 {
     if (rec.frames < 800) { rec.have = 0; dly_clear(); return; }       /* under 50 ms: nothing worth a zone */
     unsigned ps = (unsigned)rec.ps, bank_n = 0; for (unsigned i = 0; i < ps; i++) if ((unsigned)g.info.slot[i].lo / 32 + 1 > bank_n) bank_n = (unsigned)g.info.slot[i].lo / 32 + 1;
-    lfp_slot_t *t = &g.info.slot[ps]; memset(t, 0, sizeof *t); t->frames = rec.frames; t->loop_start = 0; t->loop_end = LFP_NO_LOOP; t->lo = (uint8_t)(bank_n * 32); t->hi = (uint8_t)(t->lo + 26); t->root = t->lo; t->flags = 4;
+    lfp_slot_t *t = &g.info.slot[ps]; memset(t, 0, sizeof *t); t->frames = rec.frames; t->loop_start = 0; t->loop_end = LFP_NO_LOOP; t->lo = (uint8_t)(bank_n * 32); t->hi = (uint8_t)(t->lo + 26); t->root = t->lo; t->flags = 4; t->voices = 1;     /* mono: a new chop cuts the one still sounding */
     memcpy(t->name, "REC", 4); le_zone_defaults(ps); g.zone[ps].oct = 0; rec.have = 1; g.info.n_slots = (uint16_t)(ps + 1);      /* n_slots last: the audio side sees a whole zone */
 }
 int le_rec_begin(unsigned threshold, unsigned style)     /* threshold: 0 = start at once, 1..127 = wait for a sound above that level; style 0 clean, 1 SP-1200 grit */
