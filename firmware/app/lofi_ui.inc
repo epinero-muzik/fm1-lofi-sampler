@@ -575,6 +575,7 @@ static void seq_draw(int c0, int c1, int playhead)
     for (unsigned bt = 0; bt * tpb < L; ++bt) seq_cfill(10 + (int)((uint64_t)bt * tpb * 220 / L), 30, 1, H, (bt % st.beats) == 0 ? COL_DIM : COL_BAR, c0, c1);
     for (unsigned i = 0; i < cnt; ++i) if (ev[i].on) {
         unsigned t0 = ev[i].tick % L, len = seq_pair_len(ev, cnt, i, L), wrap = 0;
+        { int zo = zone_of_note(in, ev[i].note); if (!len && zo >= 0 && (in->slot[zo].flags & 4)) len = 6; }      /* a drum hit has no recorded release: a short bar, not one stretching to the next note */
         if (!len) len = st.state == LS_REC ? ((st.tick + L - t0) % L < 6 ? 6 : (st.tick + L - t0) % L) : seq_note_len(ev, cnt, i, L);     /* a key still held while recording: the bar grows with the playhead */
         unsigned t1 = t0 + len; if (t1 > L) { wrap = t1 - L; t1 = L; }
         int x0 = 10 + (int)((uint64_t)t0 * 220 / L), x1 = 10 + (int)((uint64_t)t1 * 220 / L); if (x1 > 230) x1 = 230;
