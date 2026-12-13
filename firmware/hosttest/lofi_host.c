@@ -170,6 +170,22 @@ int main(int argc, char **argv) {
       tick(60); { int lit = 0; for (int k = 0; k < 27; k++) lit += led[14 + k]; CHECK(lit == (int)le_chop_count(), "one key LED per chop (%d)", lit); } shot("rec_done");
       { unsigned ns = le_info()->n_slots; press_btn(9); press_btn(9); press_btn(9); CHECK(page == PG_REC, "back on REC IN (page %d)", page); CHECK(le_rec_slot() >= 0, "a take exists before erasing"); turn(4, -1); CHECK(le_rec_slot() < 0 && le_info()->n_slots == ns - 1, "KNOB3 left erases the take (slots %u -> %u)", ns, le_info()->n_slots); turn(4, -1); CHECK(le_rec_slot() < 0, "erasing again does nothing"); }
       le_chop_off(); }
+      { /* record again and add the take to the pack in flash */
+        tick(2); CHECK(page == PG_REC, "REC IN again (page %d)", page); unsigned ns0 = le_info()->n_slots; uint32_t sz0 = dev.pack_size;
+        turn(4, 1); tick(40); for (int b = 0; b < 6; b++) { usb_amp = 0.6; tick(7); usb_amp = 0; tick(7); } press_btn(13); tick(3);
+        CHECK(le_rec_slot() >= 0 && le_info()->n_slots == ns0 + 1, "a new take for the pack test"); unsigned nch = le_chop_count(); int sl = le_rec_slot(); uint32_t fr = le_info()->slot[sl].frames;
+        press_btn(9); press_btn(9); press_btn(9); CHECK(page == PG_REC, "REC IN for adding (page %d)", page);
+        static uint8_t keep[40000]; uint32_t kb = 0; { const lfp_slot_t *ts; const uint8_t *td; uint32_t tb; if (!le_rec_take(&ts, &td, &tb) && tb <= sizeof keep) { memcpy(keep, td, tb); kb = tb; } }
+        turn(0, 1); tick(5);
+        CHECK(kb > 0 && memcmp(flash + 2 * 4096 + sz0, keep, kb) == 0, "the take's bytes are in the flash after the old pack (%u bytes)", kb);
+        CHECK(le_rec_slot() < 0 && le_info()->n_slots == ns0 + 1 && dev.pack_size > sz0 && le_info()->slot[ns0].frames == fr, "the take is a zone of the pack now (slots %u, pack %u -> %u bytes, rec slot %d)", le_info()->n_slots, sz0, dev.pack_size, le_rec_slot());
+        { lfp_info_t chk; uint32_t crc = lf_crc32(0, flash + 2 * 4096, dev.pack_size); CHECK(lfp_parse(flash + 2 * 4096, dev.pack_size, &chk) == 0 && crc == dev.pack_crc && chk.n_slots == ns0 + 1, "the stored pack parses and its CRC matches the commit record"); }
+        CHECK(le_chop_count() == nch && le_chop_slot() == (int)ns0, "the chops came along (%u regions, slot %d)", le_chop_count(), le_chop_slot());
+        { int16_t o[256]; (void)o; CHECK(le_info()->slot[ns0].voices == 1 && le_info()->slot[ns0].lo != le_info()->slot[ns0].hi, "mono melodic zone"); }
+        /* power cycle: bind again from flash */
+        le_all_off(); { int r = bind_pack(); CHECK(r == 0 && le_info()->n_slots == ns0 + 1 && le_chop_count() == nch && le_chop_slot() == (int)ns0, "after a power cycle the zone and its chops are back (%u slots, %u regions)", le_info()->n_slots, le_chop_count()); }
+      }
+
     printf("screen work per control tick: at most %lu calls, %lu pixels (all ticks of the run: %lu calls)\n", calls_max, px_max, calls_total);
     CHECK(calls_max <= 60 && px_max <= 13000, "no single control tick draws more than 60 screen calls / 13000 pixels (it was 385 calls / 92573 pixels)");
     printf("%s (%d failures)\n", fails ? "SOME CHECKS FAILED" : "ALL CHECKS PASSED", fails);

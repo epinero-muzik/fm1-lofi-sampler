@@ -110,6 +110,8 @@ unsigned le_seq_pattern_count(unsigned pattern);
 unsigned le_seq_export(uint8_t *buf, unsigned cap);       /* all patterns + tempo, for the flash; call when not recording. returns bytes */
 int le_seq_import(const uint8_t *buf, unsigned n);        /* 0 ok */
 unsigned le_settings_export(uint8_t *buf, unsigned cap);  /* zone settings, fx, arp, level, scale of the bound pack */
+unsigned le_settings_export_take(uint8_t *buf, unsigned cap);   /* the same with the recorded take counted as a zone */
+int le_rec_take(const lfp_slot_t **slot, const uint8_t **data, uint32_t *bytes);   /* the finished take: its zone, its superblocks, their size; 0 = ok */
 int le_settings_import(const uint8_t *buf, unsigned n);
 /* audio side: adds nothing, writes FM1_BLOCK_FRAMES stereo frames of signed Q23 */
 void le_render(int32_t *out, unsigned frames);

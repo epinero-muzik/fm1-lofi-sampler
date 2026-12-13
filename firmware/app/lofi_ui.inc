@@ -188,17 +188,18 @@ static void tail_load(void)
     if (b) (void)le_settings_import(tail_buf + 16 + a, b);
     unsaved = 0;
 }
-static int tail_save(void)
+static int tail_save_x(int with_take)
 {
     struct le_seq_status st; le_seq_status_get(&st); if (st.state == LS_REC || st.state == LS_COUNTIN || st.state == LS_FREE) return -1;
     memset(tail_buf, 0xff, sizeof tail_buf);
-    unsigned a = le_seq_export(tail_buf + 16, 7000), b = le_settings_export(tail_buf + 16 + a, sizeof tail_buf - 16 - a);
+    unsigned a = le_seq_export(tail_buf + 16, 7000), b = (with_take ? le_settings_export_take : le_settings_export)(tail_buf + 16 + a, sizeof tail_buf - 16 - a);
     lf_p32(tail_buf, 0x53504c46u); lf_p32(tail_buf + 4, dev.pack_crc); tail_buf[8] = (uint8_t)a; tail_buf[9] = (uint8_t)(a >> 8); tail_buf[10] = (uint8_t)b; tail_buf[11] = (uint8_t)(b >> 8);
     lf_p32(tail_buf + 12, lf_crc32(0, tail_buf + 16, a + b));
     uint32_t off = (fm1_flash_size() / LF_SECTOR - 2) * LF_SECTOR;
     for (unsigned s = 0; s < 2; ++s) if (fm1_flash_erase(off + s * LF_SECTOR) || fm1_flash_write(off + s * LF_SECTOR, tail_buf + s * LF_SECTOR, LF_SECTOR)) return -2;
     unsaved = 0; return 0;
 }
+static int tail_save(void) { return tail_save_x(0); }
 static int bind_pack(void)
 {
     if (dev.state != LF_PACK) { (void)le_bind(NULL, 0); return -1; }
@@ -206,6 +207,38 @@ static int bind_pack(void)
     if (!p || le_bind(p, dev.pack_size)) return -1;
     unsaved = 0; tail_load(); bank = 0; { int f = first_in_bank(); az = f < 0 ? 0 : f; } wave_slot = -1;
     return 0;
+}
+/* ---- the recorded take becomes a zone of the pack in flash: data after the last slot, the header sector (slot table, count, frames) last, then a new commit record ---- */
+static int take_to_pack(void)
+{
+    const lfp_slot_t *ts; const uint8_t *td; uint32_t tb; struct le_seq_status st; le_seq_status_get(&st);
+    if (st.state == LS_REC || st.state == LS_COUNTIN || st.state == LS_FREE) return -4;
+    if (dev.state != LF_PACK || le_rec_take(&ts, &td, &tb)) return -1;
+    const uint32_t P = dev.pack_size, N = tb, Z = P + N; lfp_slot_t t = *ts;
+    if (Z > lf_data_sectors(&dev) * LF_SECTOR) return -3;
+    if (fm1_flash_read(2 * LF_SECTOR, tail_buf, 64)) return -5;
+    unsigned ps = tail_buf[6] | tail_buf[7] << 8; if (ps >= LFP_SLOTS || tail_buf[0] != 'L') return -2;
+    le_all_off();
+    for (uint32_t sc = P / LF_SECTOR; sc <= (Z - 1) / LF_SECTOR; ++sc) {              /* the sectors that hold take data; the first sector of the pack (header) is done last */
+        if (sc == 0) continue;
+        if (fm1_flash_read((2 + sc) * LF_SECTOR, tail_buf, LF_SECTOR)) return -5;
+        for (uint32_t x = sc * LF_SECTOR; x < (sc + 1) * LF_SECTOR; ++x) if (x >= P && x < Z) tail_buf[x - sc * LF_SECTOR] = td[x - P];
+        if (fm1_flash_erase((2 + sc) * LF_SECTOR) || fm1_flash_write((2 + sc) * LF_SECTOR, tail_buf, LF_SECTOR)) return -5;
+    }
+    if (fm1_flash_read(2 * LF_SECTOR, tail_buf, LF_SECTOR)) return -5;               /* the header sector (data of the take is patched in if it lives here) */
+    for (uint32_t x = 0; x < LF_SECTOR; ++x) if (x >= P && x < Z) tail_buf[x] = td[x - P];
+    { uint8_t *e = tail_buf + 64 + 32 * ps; uint32_t tot = lf_g32(tail_buf + 24); memset(e, 0, 32);
+      lf_p32(e, P); lf_p32(e + 4, t.frames); lf_p32(e + 8, 0); lf_p32(e + 12, LFP_NO_LOOP); e[16] = t.lo; e[17] = t.hi; e[18] = t.root; e[19] = t.flags;
+      { char nb[8]; unsigned n = (unsigned)fmt_int(nb, (int)ps); e[20] = 'R'; e[21] = 'E'; e[22] = 'C'; for (unsigned k = 0; k < n && k < 7; ++k) e[23 + k] = (uint8_t)nb[k]; }
+      tail_buf[1088 + 2 * ps] = 1; tail_buf[1089 + 2 * ps] = 0;                    /* mono: a new chop cuts the last one */
+      tail_buf[6] = (uint8_t)(ps + 1); tail_buf[7] = 0; lf_p32(tail_buf + 24, tot + t.frames); }
+    if (fm1_flash_erase(2 * LF_SECTOR) || fm1_flash_write(2 * LF_SECTOR, tail_buf, LF_SECTOR)) return -5;
+    uint32_t crc = 0; for (uint32_t o = 0; o < Z;) { uint8_t b[256]; uint32_t k = Z - o > sizeof b ? (uint32_t)sizeof b : Z - o; if (fm1_flash_read(2 * LF_SECTOR + o, b, k)) return -5; crc = lf_crc32(crc, b, k); o += k; }
+    if (lf_write_record(&dev, LF_PACK, Z, crc)) return -5;
+    dev.pack_size = Z; dev.pack_crc = crc;
+    if (tail_save_x(1)) return -6;                                                   /* the loops and settings (with the take's zone and chops) belong to the new pack */
+    if (bind_pack()) return -7;
+    set_bank((int)(t.lo / 32)); az = (int)ps; dirty |= 3; return 0;
 }
 
 /* ---- waveform of the active zone, analysed a few superblocks per tick ---- */
@@ -379,6 +412,8 @@ static void page_select(unsigned pg, int d, uint32_t now)       /* the SELECT kn
     case PG_ARP: { le_arp_t *a = le_arp(); uint8_t on = sgn > 0; if (a->on != on) { a->on = on; if (!on) le_arp_release(); } unsaved = 1; break; }
     case PG_SEQ: case PG_SAVE: le_seq_select((unsigned)bump(st.pattern, sgn, 0, LS_PATTERNS - 1)); break;
     case PG_GLO: break;
+    case PG_REC: if (sgn > 0 && !le_rec_state()) { const lfp_slot_t *ts; const uint8_t *td; uint32_t tb; if (le_rec_take(&ts, &td, &tb)) { say("NO TAKE TO ADD", now); break; }
+        int r = take_to_pack(); say(r == 0 ? "TAKE ADDED TO THE PACK" : r == -1 ? "NO PACK TO ADD TO" : r == -2 || r == -3 ? "PACK FULL" : r == -4 ? "STOP THE SEQUENCER" : "FLASH ERROR", now); dirty |= 3; } break;
     case PG_EDIT: { const lfp_info_t *in = le_info(); if (!in || (unsigned)az >= in->n_slots) break;
         if (le_chop_marking()) { lazy_finish((unsigned)le_chop_mark_end(), now); break; }                  /* SELECT ends a lazy take */
         int cur = chop_on() ? chop_mode : 0, nm = bump(cur, sgn, 0, 5), r = 0; if (nm == cur) break;
@@ -641,7 +676,7 @@ static void draw_vis(void)
     case PG_SEQ: seq_draw(0, 240, 1); break;
     case PG_REC: { unsigned rs = le_rec_state(); draw_text(8, 34, 3, rs == 2 ? "RECORDING" : rs == 1 ? "ARMED" : "READY", rs == 2 ? 0xf800 : rs == 1 ? COL_ACC : COL_FG, COL_BG);
         draw_text(8, 62, 1, rs == 1 ? "WAITING FOR SOUND ON USB-C" : rs == 2 ? "REC BUTTON OR K3 LEFT: STOP" : "PLAY AUDIO ON YOUR PHONE OVER USB-C", COL_DIM, COL_BG);
-        draw_text(8, 74, 1, rs ? "" : "REC BUTTON OR K3 RIGHT: START", COL_DIM, COL_BG); rec_meter(1); break; }
+        draw_text(8, 74, 1, rs ? "" : "REC BUTTON OR K3 RIGHT: START", COL_DIM, COL_BG); { const lfp_slot_t *ts; const uint8_t *td; uint32_t tb; if (!rs && !le_rec_take(&ts, &td, &tb)) draw_text(8, 86, 1, "SELECT RIGHT: ADD TAKE TO PACK", COL_ACC, COL_BG); } rec_meter(1); break; }
     case PG_SONG: {
         struct le_seq_status st; le_seq_status_get(&st); unsigned len = le_song_len(); draw_text(8, 32, 1, st.song_on ? "SONG ON" : "SONG OFF", st.song_on ? COL_OK : COL_DIM, COL_BG);
         draw_text(120, 32, 1, len ? "SEL: + ADD  - CUT" : "SEL RIGHT = ADD STEP", COL_DIM, COL_BG);

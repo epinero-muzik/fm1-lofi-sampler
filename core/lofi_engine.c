@@ -960,9 +960,9 @@ int le_rec_erase(void)                         /* drops the take and its zone: 0
 unsigned le_rec_max_frames(void) { return REC_SB_MAX * LOFI_SUPER; }
 
 /* ---------------- settings of the bound pack: zone controls, fx, arp, master ---------------- */
-unsigned le_settings_export(uint8_t *b, unsigned cap)
+static unsigned settings_export(uint8_t *b, unsigned cap, unsigned n)
 {
-    unsigned n = g.bound ? (unsigned)rec.ps : 0, o = 0; if (cap < 6 + n * 24 + 32) return 0;      /* the pack's zones only: the REC zone is RAM only */
+    unsigned o = 0; if (!g.bound) n = 0; if (cap < 6 + n * 24 + 32) return 0;      /* the pack's zones only: the REC zone is RAM only */
     b[o++] = 'L'; b[o++] = 'F'; b[o++] = 'S'; b[o++] = 'T'; b[o++] = 2; b[o++] = (uint8_t)n;
     for (unsigned i = 0; i < n; i++) {
         const le_zone_t *z = &g.zone[i];
@@ -973,12 +973,16 @@ unsigned le_settings_export(uint8_t *b, unsigned cap)
     for (unsigned f = 0; f < FX_COUNT; f++) for (unsigned k = 0; k < 4; k++) b[o++] = g.fx[f][k];
     b[o++] = g.arp.on; b[o++] = g.arp.rate; b[o++] = g.arp.dir; b[o++] = g.arp.range; b[o++] = g.arp.gate; b[o++] = (uint8_t)le_get_level(); b[o++] = g.scale; b[o++] = g.scale_root;
     if (o + 10 <= cap) { b[o++] = 'B'; b[o++] = 'V'; for (unsigned i = 0; i < 8; i++) b[o++] = g.bgain[i]; }      /* trailer: the volume of every zone */
-    if (ch.n && ch.slot < rec.ps && o + 4 + 8u * ch.n <= cap) {                       /* trailer: 'C' 'H', slot, n, then start / end of every region; an older firmware ignores it */
+    if (ch.n && ch.slot < (int)n && o + 4 + 8u * ch.n <= cap) {                       /* trailer: 'C' 'H', slot, n, then start / end of every region; an older firmware ignores it */
         b[o++] = 'C'; b[o++] = 'H'; b[o++] = (uint8_t)ch.slot; b[o++] = ch.n;
         for (unsigned i = 0; i < ch.n; i++) { for (unsigned k = 0; k < 4; k++) b[o++] = (uint8_t)(ch.s[i] >> (8 * k)); for (unsigned k = 0; k < 4; k++) b[o++] = (uint8_t)(ch.e[i] >> (8 * k)); }
     }
     return o;
 }
+unsigned le_settings_export(uint8_t *b, unsigned cap) { return settings_export(b, cap, (unsigned)rec.ps); }
+unsigned le_settings_export_take(uint8_t *b, unsigned cap) { return settings_export(b, cap, (unsigned)rec.ps + (rec.have ? 1U : 0U)); }      /* the same, the take counted as a zone of the pack (it is about to be written into it) */
+int le_rec_take(const lfp_slot_t **slot, const uint8_t **data, uint32_t *bytes)       /* the finished take: 0 = ok */
+{ if (!g.bound || !rec.have || rec.state || rec.cstate) return -1; *slot = &g.info.slot[rec.ps]; *data = rec_data; *bytes = lofi_encoded_bytes(g.info.slot[rec.ps].frames); return 0; }
 int le_settings_import(const uint8_t *b, unsigned len)
 {
     if (len < 6 || b[0] != 'L' || b[1] != 'F' || b[2] != 'S' || b[3] != 'T' || b[4] != 2 || !g.bound) return -1;
