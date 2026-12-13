@@ -83,6 +83,7 @@ int main(int argc, char **argv) {
     le_arp()->on = 0; le_note_on(32 + 2, 100); tick(3); CHECK(!led[14 + 2], "a note that does not come from a key (sequencer / MIDI style) is shown too"); le_all_off(); tick(60);
     /* SEL: a key mutes its sample; OCT- goes back to the kit zone */
     press_btn(0); CHECK(bank == 0, "OCT- back to zone 1"); { int lit = 0; for (int k = 0; k < 27; k++) lit += led[14 + k]; tick(4); lit = 0; for (int k = 0; k < 27; k++) lit += led[14 + k]; CHECK(lit == 9, "a kit lights only its %d filled keys", lit); }
+    press_btn(6); ctl.keys = 1u << 2; tick(2); ctl.keys = 0; tick(2); { unsigned v0 = le_zone(1)->vol, v2 = le_zone(2)->vol, v3 = le_zone(3)->vol; turn(4, -10); CHECK(az == 2 && le_zone(2)->vol < v2 && le_zone(1)->vol == v0 && le_zone(3)->vol == v3, "EDIT K3 on a kit key changes only that key (az %d: vol %u/%u/%u)", az, le_zone(1)->vol, le_zone(2)->vol, le_zone(3)->vol); le_zone(2)->vol = (uint8_t)v2; }
     press_btn(3); ctl.keys = 1u << 3; tick(2); ctl.keys = 0; tick(2); shot("sel"); CHECK(le_zone(3)->mute == 1 && !led[14 + 3], "SEL: key 3 muted zone 3 (LED of the key went dark)");
     ctl.keys = 1u << 3; tick(2); ctl.keys = 0; tick(2); CHECK(le_zone(3)->mute == 0 && led[14 + 3], "SEL: pressing it again unmutes");
     /* FX: keys are punch-ins, tiles edit the effects */
