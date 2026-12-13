@@ -77,7 +77,7 @@ void le_arp_release(void);
 
 /* ---- sequencer: live loop recorder. 96 ticks per beat, up to 8 patterns of 1/2/4/8 bars, overdub, quantize, metronome ---- */
 enum { LS_STOP, LS_COUNTIN, LS_PLAY, LS_REC, LS_FREE };   /* LS_FREE: free first take (armed until the first note), its length sets bars and BPM */
-enum { LS_PATTERNS = 8, LS_MAX_EVENTS = 160, LS_TICKS_BEAT = 96, LS_SONG_MAX = 32 };
+enum { LS_PATTERNS = 8, LS_MAX_EVENTS = 160, LS_TICKS_BEAT = 96, LS_SONG_MAX = 32, LS_UNDO_MAX = 16 };
 struct le_seq_status { uint8_t state, pattern, bars, quant, metro, countin, beats, freemode, armed; uint16_t bpm, events; uint32_t tick, loop_ticks;
                        uint8_t song_on, song_run, song_pos, song_len, song_left; };
 /* song mode (EP OS style): a chain of (pattern, repeats). With song on, PLAY from stop runs the chain from step 1 and loops it; STOP or picking a pattern ends it.
@@ -96,7 +96,10 @@ void le_seq_rec(int on);                /* on: from stop a one bar count-in, the
 void le_seq_clear(void);                /* erase the selected pattern */
 void le_seq_clear_all(void);
 void le_seq_copy(unsigned to);          /* selected pattern -> pattern `to` */
-void le_seq_undo(void);                 /* remove what the last REC pass added */
+void le_seq_undo(void);                 /* take back the last REC pass; repeat to go further back */
+void le_seq_redo(void);                 /* bring back what the last undo took away (until a new note is recorded) */
+unsigned le_seq_undo_steps(void);       /* passes of the selected pattern that can be taken back */
+unsigned le_seq_redo_steps(void);       /* passes that can be brought back */
 void le_seq_select(unsigned pattern);   /* 0..7 */
 void le_seq_set_bars(unsigned bars);    /* 1, 2, 4, 8 */
 void le_seq_set_beats(unsigned beats);  /* beats per bar 2..7 (the measure) */

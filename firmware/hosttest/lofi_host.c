@@ -105,6 +105,27 @@ int main(int argc, char **argv) {
     press_btn(12); le_seq_status_get(&st); CHECK(st.state == LS_PLAY, "PLAY during recording: recording stops, playback goes on (state %u)", st.state);
     press_btn(12); le_seq_status_get(&st); CHECK(st.state == LS_STOP, "PLAY again stops");
     press_btn(12); le_seq_status_get(&st); CHECK(st.state == LS_PLAY, "PLAY starts the loop"); press_btn(13); le_seq_status_get(&st); CHECK(st.state == LS_REC, "REC punches in"); press_btn(13); le_seq_status_get(&st); CHECK(st.state == LS_PLAY, "REC again leaves recording"); press_btn(12);
+    { /* undo / redo with the ALGORITHM knob */
+      le_seq_status_get(&st); unsigned keep_p = st.pattern; le_seq_select(5); tick(3); le_seq_clear(); tick(3); unsigned n[3];
+      for (int ps = 0; ps < 3; ps++) {
+          le_seq_status_get(&st); if (st.state == LS_STOP) { press_btn(13); int g = 0; while (g++ < 400) { le_seq_status_get(&st); if (st.state != LS_COUNTIN) break; tick(1); } } else press_btn(13);
+          for (int k = 0; k < 2 + ps; k++) { ctl.keys = 1u << ((ps == 0 ? 0 : ps == 1 ? 2 : 5) + k); tick(2); ctl.keys = 0; tick(7); }
+          if (ps == 0) press_btn(12); else press_btn(13);
+          le_seq_status_get(&st); n[ps] = st.events; }
+      press_btn(12); tick(40); le_seq_status_get(&st);
+      CHECK(n[0] >= 2 && n[1] > n[0] && n[2] > n[1] && st.state == LS_STOP, "three passes recorded (%u, %u, %u events)", n[0], n[1], n[2]);
+      CHECK(le_seq_undo_steps() == 3, "3 passes can be taken back (%u)", le_seq_undo_steps());
+      turn(1, -1); tick(3); le_seq_status_get(&st); CHECK(st.events == n[1], "ALGORITHM left: undo the last pass (%u events)", st.events);
+      tick(40); turn(1, -1); tick(3); le_seq_status_get(&st); CHECK(st.events == n[0], "undo again: back to the first pass (%u events)", st.events);
+      tick(40); turn(1, 1); tick(3); le_seq_status_get(&st); CHECK(st.events == n[1] && le_seq_redo_steps() == 1, "ALGORITHM right: redo (%u events)", st.events);
+      tick(40); turn(1, 1); tick(3); le_seq_status_get(&st); CHECK(st.events == n[2] && le_seq_redo_steps() == 0, "redo again: all back (%u events)", st.events);
+      tick(40); turn(1, 1); tick(3); le_seq_status_get(&st); CHECK(st.events == n[2], "nothing more to redo");
+      tick(40); turn(1, -1); tick(3); le_seq_status_get(&st); CHECK(st.events == n[1], "undo, then a new pass wipes the redo");
+      press_btn(12); tick(3); press_btn(13); tick(3); ctl.keys = 1u << 1; tick(2); ctl.keys = 0; tick(7); press_btn(13); press_btn(12); tick(40);
+      CHECK(le_seq_redo_steps() == 0, "after a new pass there is nothing to redo (%u)", le_seq_redo_steps());
+      tick(40); ctl.encoders[3] = 1; ctl.encoders[1] = 1; tick(1); ctl.encoders[3] = 0; ctl.encoders[1] = 0; tick(30); le_seq_status_get(&st); { unsigned e1 = st.events; tick(40); ctl.encoders[3] = 1; tick(1); ctl.encoders[3] = 0; ctl.encoders[1] = 1; tick(1); ctl.encoders[1] = 0; tick(40); le_seq_status_get(&st); CHECK(st.events == e1, "a bleed of another knob does not undo"); }
+      le_seq_clear(); tick(3); le_seq_select(keep_p); tick(3);
+    }
     /* SAVE + reboot */
     press_btn(9); turn(2, 1); tick(80); shot("save"); CHECK(!unsaved, "SAVE page: SAVE wrote the flash");
     groove_screen_init(); ms += 4000; tick(6); { struct le_seq_status s2; tick(5); le_seq_status_get(&s2); (void)s2; }

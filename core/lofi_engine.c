@@ -57,7 +57,7 @@ typedef struct { uint16_t tick; uint8_t note, vel, on, fresh, pass, pad; } sev_t
 static struct {
     volatile uint8_t state, pattern, quant, metro, countin, beats, bars[LS_PATTERNS]; volatile uint16_t bpm, count[LS_PATTERNS];
     sev_t ev[LS_PATTERNS][LS_MAX_EVENTS];
-    uint32_t tick, abs, acc, loop_ticks, count_tick, step_q16, tpb; uint8_t pass_id;   /* abs: ticks since the transport started; every pattern plays at abs % its length, so patterns stay in step */
+    uint32_t tick, abs, acc, loop_ticks, count_tick, step_q16, tpb; uint8_t pass_id; uint8_t undo_d[LS_PATTERNS], undo_n[LS_PATTERNS][LS_UNDO_MAX];   /* undo: the notes of an undone pass stay in the array just after the live ones (count) and are brought back by redo; undo_n = sizes of those passes, newest on top. abs: ticks since the transport started; every pattern plays at abs % its length, so patterns stay in step */
     int8_t off_shift[256]; uint16_t on_tick[256]; uint8_t held[256]; uint8_t open_[256]; uint8_t freemode, armed; int click_pos; uint8_t click_accent;
     /* song mode: a chain of (pattern, repeats). song_on = PLAY from stop runs the chain; song_run = it is running now */
     uint8_t sg_pat[LS_SONG_MAX], sg_rep[LS_SONG_MAX]; volatile uint8_t song_len, song_on, song_run, song_pos, song_left;
@@ -135,7 +135,7 @@ int le_bind(const uint8_t *pack, uint32_t bytes)
 {
     g.bound = 0; g.ev_r = g.ev_w;
     ch.slot = -1; ch.n = 0;
-    memset(g.v, 0, sizeof g.v); q.state = LS_STOP; q.song_len = 0; q.song_on = 0; q.song_run = 0; memset((void *)q.count, 0, sizeof q.count); memset(q.held, 0, sizeof q.held); ar.n = 0; ar.cur = -1; g.punch = 0;
+    memset(g.v, 0, sizeof g.v); q.state = LS_STOP; q.song_len = 0; q.song_on = 0; q.song_run = 0; memset((void *)q.count, 0, sizeof q.count); memset(q.undo_d, 0, sizeof q.undo_d); memset(q.held, 0, sizeof q.held); ar.n = 0; ar.cur = -1; g.punch = 0;
     if (!pack) return 0;
     if (lfp_parse(pack, bytes, &g.info)) return -1;
     rec.state = 0; rec.cstate = 0; rec.have = 0; dly_clear(); rec.ps = g.info.n_slots;       /* a new pack: the recording is gone, its slot is the next one */
@@ -310,7 +310,7 @@ static FM1_AUDIO_CODE int32_t hermite(int32_t y0, int32_t y1, int32_t y2, int32_
     return (int32_t)(r + y1);
 }
 /* ---------------- sequencer (runs in the audio interrupt, block accurate) ---------------- */
-enum { SC_PLAY = EV_SEQ, SC_STOP, SC_REC, SC_CLEAR, SC_UNDO, SC_SELECT, SC_BARS, SC_BPM, SC_QUANT, SC_METRO, SC_CLEARALL, SC_COPY, SC_BEATS, SC_FREEMODE };
+enum { SC_PLAY = EV_SEQ, SC_STOP, SC_REC, SC_CLEAR, SC_UNDO, SC_SELECT, SC_BARS, SC_BPM, SC_QUANT, SC_METRO, SC_CLEARALL, SC_COPY, SC_BEATS, SC_FREEMODE, SC_REDO };
 static FM1_AUDIO_CODE unsigned grid(void) { static FM1_AUDIO_DATA const uint8_t g_[4] = {1, 48, 24, 12}; return g_[q.quant & 3]; }
 static FM1_AUDIO_CODE void seq_calc(void)      /* in RAM: the song chain calls it from the audio interrupt at every pattern wrap, also while the flash is being written */
 {
@@ -361,6 +361,7 @@ static FM1_AUDIO_CODE void seq_record(const event_t *e, int on)
     else if (q.count[p] >= LS_MAX_EVENTS) return;
     q.open_[e->key] = (uint8_t)(on && !os);
     if (on && !os) { q.off_shift[e->key] = (int8_t)clampi((int)qt - (int)t, -127, 127); q.on_tick[e->key] = (uint16_t)qt; }
+    q.undo_d[p] = 0;      /* a new note: what was undone can't come back any more */
     sev_t *s = &q.ev[p][q.count[p]]; s->tick = (uint16_t)qt; s->note = e->key; s->vel = e->vel; s->on = (uint8_t)on; s->fresh = 1; s->pass = q.pass_id;
     q.count[p]++;
     if (on) q.held[e->key] = 0;           /* a live note: its release is recorded, not played back */
@@ -372,7 +373,7 @@ static FM1_AUDIO_CODE void seq_close_open(void)     /* recording ends (or the pa
 }
 static FM1_AUDIO_CODE void seq_free_finish(void)     /* the free take ends: its length becomes the loop, bars and BPM follow from it */
 {
-    unsigned p = q.pattern, E = q.tick; sev_t *e = q.ev[p];
+    unsigned p = q.pattern, E = q.tick; sev_t *e = q.ev[p]; q.undo_d[p] = 0;
     if (q.armed || E < 48) { memset(q.open_, 0, sizeof q.open_); q.count[p] = 0; q.armed = 0; q.state = LS_STOP; seq_calc(); seq_release_all(); return; }   /* nothing played (or under half a beat) */
     seq_close_open();
     static const uint8_t opts[4] = {1, 2, 4, 8}; unsigned bars = 1, best = ~0u, bpm = 120; uint64_t base = (uint64_t)q.beats * q.bpm * LS_TICKS_BEAT;   /* bpm = bars * beats * bpm0 * 96 / E */
@@ -395,20 +396,24 @@ static FM1_AUDIO_CODE void seq_cmd(const event_t *e)
     case SC_STOP: q.song_run = 0; if (q.state == LS_FREE) { seq_free_finish(); if (q.state == LS_PLAY) q.state = LS_STOP; break; } seq_close_open(); q.state = LS_STOP; seq_release_all(); break;
     case SC_REC:
         if (e->key) {
-            if (q.state == LS_STOP && q.freemode) { seq_calc(); q.pass_id++; q.count[q.pattern] = 0; memset(q.open_, 0, sizeof q.open_); q.loop_ticks = 60000; q.state = LS_FREE; q.armed = 1; q.tick = 0; q.abs = 0; q.acc = 0; }
+            if (q.state == LS_STOP && q.freemode) { seq_calc(); q.pass_id++; q.count[q.pattern] = 0; q.undo_d[q.pattern] = 0; memset(q.open_, 0, sizeof q.open_); q.loop_ticks = 60000; q.state = LS_FREE; q.armed = 1; q.tick = 0; q.abs = 0; q.acc = 0; }
             else if (q.state == LS_STOP) { seq_calc(); q.pass_id++; if (q.countin) { q.state = LS_COUNTIN; q.count_tick = 0; q.tick = 0; q.abs = 0; q.acc = 0; q.click_pos = 0; } else { q.state = LS_REC; q.tick = 0; q.abs = 0; q.acc = 0; } }
             else if (q.state == LS_PLAY) { q.pass_id++; q.state = LS_REC; }
         } else if (q.state == LS_FREE) seq_free_finish();
         else if (q.state == LS_REC) { seq_close_open(); q.state = LS_PLAY; }
         else if (q.state == LS_COUNTIN) q.state = LS_STOP;
         break;
-    case SC_CLEAR: if (q.state == LS_FREE) break; memset(q.open_, 0, sizeof q.open_); q.count[q.pattern] = 0; seq_release_all(); break;
-    case SC_CLEARALL: if (q.state == LS_FREE) break; memset(q.open_, 0, sizeof q.open_); for (unsigned p = 0; p < LS_PATTERNS; p++) q.count[p] = 0; seq_release_all(); break;
-    case SC_COPY: if (e->key < LS_PATTERNS && e->key != q.pattern) { unsigned to = e->key; memcpy(q.ev[to], q.ev[q.pattern], sizeof q.ev[to]); q.count[to] = q.count[q.pattern]; q.bars[to] = q.bars[q.pattern]; for (unsigned i = 0; i < q.count[to]; i++) q.ev[to][i].fresh = 0; } break;
-    case SC_UNDO: { memset(q.open_, 0, sizeof q.open_); unsigned n = 0; sev_t *s = q.ev[q.pattern]; for (unsigned i = 0; i < q.count[q.pattern]; i++) if (s[i].pass != q.pass_id) s[n++] = s[i]; q.count[q.pattern] = (uint16_t)n; if (q.pass_id) q.pass_id--; seq_release_all(); } break;
+    case SC_CLEAR: if (q.state == LS_FREE) break; memset(q.open_, 0, sizeof q.open_); q.count[q.pattern] = 0; q.undo_d[q.pattern] = 0; seq_release_all(); break;
+    case SC_CLEARALL: if (q.state == LS_FREE) break; memset(q.open_, 0, sizeof q.open_); for (unsigned p = 0; p < LS_PATTERNS; p++) { q.count[p] = 0; q.undo_d[p] = 0; } seq_release_all(); break;
+    case SC_COPY: if (e->key < LS_PATTERNS && e->key != q.pattern) { unsigned to = e->key; memcpy(q.ev[to], q.ev[q.pattern], sizeof q.ev[to]); q.count[to] = q.count[q.pattern]; q.undo_d[to] = 0; q.bars[to] = q.bars[q.pattern]; for (unsigned i = 0; i < q.count[to]; i++) q.ev[to][i].fresh = 0; } break;
+    case SC_UNDO: { unsigned p = q.pattern, c = q.count[p], m = 0; if (q.state == LS_REC || q.state == LS_COUNTIN || q.state == LS_FREE || !c || q.undo_d[p] >= LS_UNDO_MAX) break;     /* take back the last recorded pass: the notes that share the pass number of the newest one */
+        const sev_t *s = q.ev[p]; while (m < c && s[c - 1 - m].pass == s[c - 1].pass) m++;
+        q.undo_n[p][q.undo_d[p]++] = (uint8_t)m; q.count[p] = (uint16_t)(c - m); memset(q.open_, 0, sizeof q.open_); seq_release_all(); } break;
+    case SC_REDO: { unsigned p = q.pattern; if (q.state == LS_REC || q.state == LS_COUNTIN || q.state == LS_FREE || !q.undo_d[p]) break;
+        q.count[p] = (uint16_t)(q.count[p] + q.undo_n[p][--q.undo_d[p]]); seq_release_all(); } break;
     case SC_SELECT: if (e->key < LS_PATTERNS && q.state != LS_FREE) { int was = q.state; q.song_run = 0; seq_close_open(); if (was != LS_STOP) { seq_release_all(); if (was == LS_COUNTIN) q.state = LS_PLAY; } q.pattern = e->key; seq_calc(); if (was != LS_STOP) q.tick = q.abs % q.loop_ticks; } break;   /* keep the position on the shared clock */
-    case SC_BARS: if (q.state == LS_FREE) break; seq_close_open(); q.bars[q.pattern] = e->key; seq_calc(); { sev_t *s = q.ev[q.pattern]; unsigned n = 0; for (unsigned i = 0; i < q.count[q.pattern]; i++) if (s[i].tick < q.loop_ticks) s[n++] = s[i]; q.count[q.pattern] = (uint16_t)n; } q.tick = q.abs % q.loop_ticks; break;
-    case SC_BEATS: if (e->key >= 2 && e->key <= 7 && q.state == LS_STOP) { for (unsigned p = 0; p < LS_PATTERNS; p++) q.count[p] = 0; q.beats = e->key; seq_calc(); } break;   /* a new measure invalidates the recorded loops */
+    case SC_BARS: if (q.state == LS_FREE) break; seq_close_open(); q.bars[q.pattern] = e->key; q.undo_d[q.pattern] = 0; seq_calc(); { sev_t *s = q.ev[q.pattern]; unsigned n = 0; for (unsigned i = 0; i < q.count[q.pattern]; i++) if (s[i].tick < q.loop_ticks) s[n++] = s[i]; q.count[q.pattern] = (uint16_t)n; } q.tick = q.abs % q.loop_ticks; break;
+    case SC_BEATS: if (e->key >= 2 && e->key <= 7 && q.state == LS_STOP) { for (unsigned p = 0; p < LS_PATTERNS; p++) { q.count[p] = 0; q.undo_d[p] = 0; } q.beats = e->key; seq_calc(); } break;   /* a new measure invalidates the recorded loops */
     case SC_BPM: if (q.state == LS_FREE) break; q.bpm = (uint16_t)(e->key | e->vel << 8); seq_calc(); break;
     case SC_QUANT: q.quant = e->key; break;
     case SC_FREEMODE: q.freemode = e->key ? 1 : 0; break;
@@ -490,6 +495,11 @@ void le_seq_clear(void) { seq_ev(SC_CLEAR, 0, 0); }
 void le_seq_clear_all(void) { seq_ev(SC_CLEARALL, 0, 0); }
 void le_seq_copy(unsigned to) { seq_ev(SC_COPY, to, 0); }
 void le_seq_undo(void) { seq_ev(SC_UNDO, 0, 0); }
+void le_seq_redo(void) { seq_ev(SC_REDO, 0, 0); }
+unsigned le_seq_undo_steps(void)     /* how many passes of the selected pattern can still be taken back (at most LS_UNDO_MAX) */
+{ unsigned p = q.pattern, c = q.count[p], n = 0, room = LS_UNDO_MAX - q.undo_d[p]; const sev_t *s = q.ev[p];
+  while (c && n < room) { uint8_t ps = s[c - 1].pass; while (c && s[c - 1].pass == ps) c--; n++; } return n; }
+unsigned le_seq_redo_steps(void) { return q.undo_d[q.pattern]; }
 void le_seq_select(unsigned p) { seq_ev(SC_SELECT, p, 0); }
 void le_seq_set_bars(unsigned b) { seq_ev(SC_BARS, b == 1 || b == 2 || b == 4 || b == 8 ? b : 2, 0); }
 void le_seq_set_beats(unsigned b) { seq_ev(SC_BEATS, b < 2 ? 2 : b > 7 ? 7 : b, 0); }
@@ -678,7 +688,7 @@ int le_seq_import(const uint8_t *b, unsigned n)
     q.state = LS_STOP; q.song_run = 0; q.song_on = (uint8_t)sg_on; q.song_len = (uint8_t)sg_len; for (unsigned i = 0; i < sg_len; i++) { q.sg_pat[i] = sg_pat[i]; q.sg_rep[i] = sg_rep[i]; }
     q.bpm = (uint16_t)(b[4] | b[5] << 8); q.quant = b[6] & 3; q.metro = b[7] & 1; q.countin = b[8] & 1; q.beats = b[9]; if (q.bpm < 40 || q.bpm > 240) q.bpm = 140;
     pos = o;
-    for (unsigned p = 0; p < LS_PATTERNS; p++) { q.bars[p] = bars[p]; q.count[p] = cnt[p]; pos += 3; for (unsigned i = 0; i < cnt[p]; i++, pos += 5) { sev_t *e = &q.ev[p][i]; e->tick = (uint16_t)(b[pos] | b[pos + 1] << 8); e->note = b[pos + 2]; e->vel = b[pos + 3] & 127; e->on = b[pos + 3] >> 7; e->fresh = 0; e->pass = 0; } }
+    for (unsigned p = 0; p < LS_PATTERNS; p++) { q.bars[p] = bars[p]; q.count[p] = cnt[p]; q.undo_d[p] = 0; pos += 3; for (unsigned i = 0; i < cnt[p]; i++, pos += 5) { sev_t *e = &q.ev[p][i]; e->tick = (uint16_t)(b[pos] | b[pos + 1] << 8); e->note = b[pos + 2]; e->vel = b[pos + 3] & 127; e->on = b[pos + 3] >> 7; e->fresh = 0; e->pass = 0; } }
     q.pattern = 0; seq_calc(); return 0;
 }
 /* ---------------- effects ---------------- */

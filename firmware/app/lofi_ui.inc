@@ -897,6 +897,18 @@ void groove_screen_control(void)
         for (unsigned k = 0; k < 4; ++k) if (held[k] && (uint32_t)(now - held_t[k]) >= ENC_HOLD) { d[k] += held[k]; held[k] = 0; }
         for (unsigned k = 0; k < 4; ++k) if (d[k]) { real_t[k] = now ? now : 1; page_adjust(page, k, d[k], now); redraw_at = now + 90; }
     }
+    {   /* ALGORITHM knob (any page but FX): one notch left = UNDO the last recorded pass, right = REDO. It is held for a moment and dropped if another knob moves, because the encoders bleed into each other */
+        static int8_t ah; static uint32_t ah_t, oth_t;
+        int other = c.encoders[0] || c.encoders[2] || c.encoders[3] || c.encoders[4] || c.encoders[5] || c.encoders[6];
+        if (other) { oth_t = now ? now : 1; ah = 0; }
+        if (page != PG_FX && c.encoders[1] && !other && !ah && (uint32_t)(now - oth_t) > 400U) { ah = c.encoders[1] > 0 ? 1 : -1; ah_t = now; }
+        if (ah && (uint32_t)(now - ah_t) >= 160U) {
+            static char um[28]; unsigned n; int dir = ah; ah = 0;
+            if (st.state == LS_REC || st.state == LS_COUNTIN || st.state == LS_FREE) say("STOP RECORDING FIRST", now);
+            else if (dir < 0) { unsigned u = le_seq_undo_steps(); if (!u) say("NOTHING TO UNDO", now); else { le_seq_undo(); n = put(um, 0, "UNDO, "); n += (unsigned)fmt_int(um + n, (int)u - 1); put(um, n, " MORE"); say(um, now); } }
+            else { unsigned r = le_seq_redo_steps(); if (!r) say("NOTHING TO REDO", now); else { le_seq_redo(); n = put(um, 0, "REDO, "); n += (unsigned)fmt_int(um + n, (int)r - 1); put(um, n, " MORE"); say(um, now); } }
+            dirty |= 3; }
+    }
     /* keys */
     uint32_t keys = c.keys & ((1UL << KEYS) - 1U), kd = keys ^ down_keys;
     for (unsigned i = 0; i < KEYS && kd; ++i) if (kd >> i & 1U) { if (keys >> i & 1U) key_press(i, now); else key_release(i); }
