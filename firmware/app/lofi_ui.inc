@@ -358,7 +358,7 @@ static void page_adjust(unsigned pg, unsigned k, int d, uint32_t now)
         else if (k == 3 && in) for (unsigned i = 0; i < in->n_slots; i++) le_zone(i)->mute = 0; break;
     case PG_SAVE: if (sgn > 0) { if (k == 0) say(tail_save() == 0 ? "SAVED" : "NOT SAVED", now); else if (k == 1) { le_seq_clear(); say("PATTERN CLEARED", now); } else if (k == 2) { le_seq_clear_all(); say("ALL CLEARED", now); } else if (st.pattern < 7) { le_seq_copy((unsigned)st.pattern + 1); say("COPIED", now); } } break;
     case PG_ARP: { le_arp_t *a = le_arp(); if (k == 0) a->rate = (uint8_t)bump(a->rate, sgn, 0, 3); else if (k == 1) a->dir = (uint8_t)bump(a->dir, sgn, 0, 3); else if (k == 2) a->range = (uint8_t)bump(a->range, sgn, 1, 4); else a->gate = (uint8_t)bump(a->gate, d * 5, 5, 100); break; }
-    case PG_REC: if (k == 2) { if (sgn > 0 && !le_rec_state()) rec_start(now); else if (sgn < 0 && le_rec_state()) rec_stop(now); }
+    case PG_REC: if (k == 2) { if (sgn > 0 && !le_rec_state()) rec_start(now); else if (sgn < 0 && le_rec_state()) rec_stop(now); else if (sgn < 0) { if (le_rec_erase() == 0) { chop_mode = 0; wave_slot = -1; v_slot = -1; if (az >= (int)(le_info() ? le_info()->n_slots : 0)) az = 0; say("ERASED", now); } else say("NOTHING TO ERASE", now); dirty |= 3; } }
         else if (le_rec_state()) say("STOP FIRST", now); else if (k == 0) rec_style = (uint8_t)(sgn > 0); else if (k == 1) rec_trig = (uint8_t)bump(rec_trig, sgn, 0, 3); else rec_after = (uint8_t)bump(rec_after, sgn, 0, 4);
         break;
     case PG_SONG: { unsigned len = le_song_len(), sp = 0, sr = 1; if (len && song_sel >= len) song_sel = (uint8_t)(len - 1); if (len) le_song_get(song_sel, &sp, &sr);

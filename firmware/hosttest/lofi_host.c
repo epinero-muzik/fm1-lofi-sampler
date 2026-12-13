@@ -165,6 +165,7 @@ int main(int argc, char **argv) {
       CHECK(page == PG_EDIT && az == le_rec_slot() && bank == le_info()->slot[az].lo / 32, "the new zone is selected on the EDIT page (page %d, az %d, bank %u)", page, az, bank);
       CHECK(chop_on() && le_chop_count() >= 2 && chop_mode == 4, "chopped by transient detection after the take: %u regions", le_chop_count());
       tick(60); { int lit = 0; for (int k = 0; k < 27; k++) lit += led[14 + k]; CHECK(lit == (int)le_chop_count(), "one key LED per chop (%d)", lit); } shot("rec_done");
+      { unsigned ns = le_info()->n_slots; press_btn(9); press_btn(9); press_btn(9); CHECK(page == PG_REC, "back on REC IN (page %d)", page); CHECK(le_rec_slot() >= 0, "a take exists before erasing"); turn(4, -1); CHECK(le_rec_slot() < 0 && le_info()->n_slots == ns - 1, "KNOB3 left erases the take (slots %u -> %u)", ns, le_info()->n_slots); turn(4, -1); CHECK(le_rec_slot() < 0, "erasing again does nothing"); }
       le_chop_off(); }
     printf("screen work per control tick: at most %lu calls, %lu pixels (all ticks of the run: %lu calls)\n", calls_max, px_max, calls_total);
     CHECK(calls_max <= 60 && px_max <= 13000, "no single control tick draws more than 60 screen calls / 13000 pixels (it was 385 calls / 92573 pixels)");

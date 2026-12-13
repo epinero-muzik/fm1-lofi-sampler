@@ -121,6 +121,7 @@ uint32_t le_rec_frames(void);
 uint32_t le_rec_takes(void);
 unsigned le_rec_overrun(void);
 unsigned le_rec_level(void);                             /* peak since the last call, 0..127 */
+int  le_rec_erase(void);                                /* drops the take and its zone; 0 = done, < 0 = nothing to erase */
 int  le_rec_slot(void);                                  /* the REC zone's slot, -1 = none */
 unsigned le_rec_max_frames(void);
 const uint8_t *le_slot_data(unsigned slot);              /* the superblocks of a zone (flash pack or the RAM take) */

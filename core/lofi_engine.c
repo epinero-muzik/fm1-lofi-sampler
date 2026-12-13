@@ -948,6 +948,11 @@ uint32_t le_rec_takes(void) { return rec.takes; }                    /* counts f
 unsigned le_rec_overrun(void) { return rec.overrun; }                /* the encoder fell behind: samples were dropped */
 unsigned le_rec_level(void) { int32_t p = rec.peak; rec.peak = 0; return (unsigned)(p >> 8 > 127 ? 127 : p >> 8); }     /* peak since the last call, 0..127 */
 int le_rec_slot(void) { return rec.have ? rec.ps : -1; }
+int le_rec_erase(void)                         /* drops the take and its zone: 0 = done, < 0 = no pack, still recording, or no take */
+{
+    if (!g.bound) return -1; if (rec.state || rec.cstate) return -2; if (!rec.have) return -3;
+    unsigned ps = (unsigned)rec.ps; le_zone_cut(ps); if (ch.slot == (int)ps) le_chop_off(); rec.have = 0; g.info.n_slots = (uint16_t)ps; dly_clear(); return 0;
+}
 unsigned le_rec_max_frames(void) { return REC_SB_MAX * LOFI_SUPER; }
 
 /* ---------------- settings of the bound pack: zone controls, fx, arp, master ---------------- */
