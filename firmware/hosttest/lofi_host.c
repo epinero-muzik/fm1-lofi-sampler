@@ -124,6 +124,19 @@ int main(int argc, char **argv) {
       press_btn(12); tick(3); press_btn(13); tick(3); ctl.keys = 1u << 1; tick(2); ctl.keys = 0; tick(7); press_btn(13); press_btn(12); tick(40);
       CHECK(le_seq_redo_steps() == 0, "after a new pass there is nothing to redo (%u)", le_seq_redo_steps());
       tick(40); ctl.encoders[3] = 1; ctl.encoders[1] = 1; tick(1); ctl.encoders[3] = 0; ctl.encoders[1] = 0; tick(30); le_seq_status_get(&st); { unsigned e1 = st.events; tick(40); ctl.encoders[3] = 1; tick(1); ctl.encoders[3] = 0; ctl.encoders[1] = 1; tick(1); ctl.encoders[1] = 0; tick(40); le_seq_status_get(&st); CHECK(st.events == e1, "a bleed of another knob does not undo"); }
+      /* clear one zone of a pattern */
+      le_seq_clear(); tick(3); press_btn(8); tick(3); le_seq_stop(); tick(3);
+      { le_seq_status_get(&st); if (st.state == LS_STOP) { press_btn(13); int g = 0; while (g++ < 400) { le_seq_status_get(&st); if (st.state != LS_COUNTIN) break; tick(1); } }
+        ctl.keys = 1u << 0; tick(2); ctl.keys = 0; tick(7); ctl.keys = 1u << 1; tick(2); ctl.keys = 0; tick(7); press_btn(12);
+        press_btn(1); tick(3); CHECK(bank == 1, "OCT+ moved to zone 2 (bank %u)", bank); press_btn(13); tick(3);
+        ctl.keys = 1u << 5; tick(2); ctl.keys = 0; tick(7); ctl.keys = 1u << 7; tick(2); ctl.keys = 0; tick(7); press_btn(13); press_btn(12); tick(40);
+        unsigned z0 = le_seq_zone_notes(0), z1 = le_seq_zone_notes(1); le_seq_status_get(&st); unsigned tot = st.events;
+        CHECK(z0 >= 2 && z1 >= 2, "a drum pass and a bass pass in one pattern (zone 1: %u notes, zone 2: %u)", z0, z1);
+        press_btn(9); tick(3); CHECK(page == PG_SAVE, "SAVE page"); press_btn(0); tick(3); CHECK(bank == 0, "OCT- back to zone 1");
+        tick(40); turn(3, -1); tick(3); le_seq_status_get(&st);
+        CHECK(le_seq_zone_notes(0) == 0 && le_seq_zone_notes(1) == z1 && st.events < tot, "KNOB2 left clears only zone 1 (%u / %u notes left)", le_seq_zone_notes(0), le_seq_zone_notes(1));
+        tick(40); turn(1, -1); tick(3); CHECK(le_seq_zone_notes(0) == z0 && le_seq_zone_notes(1) == z1, "ALGORITHM left brings the cleared notes back (%u / %u)", le_seq_zone_notes(0), le_seq_zone_notes(1));
+        tick(40); turn(1, 1); tick(3); CHECK(le_seq_zone_notes(0) == z0, "nothing to redo after a zone undo"); press_btn(8); tick(3); }
       le_seq_clear(); tick(3); le_seq_select(keep_p); tick(3);
     }
     /* SAVE + reboot */

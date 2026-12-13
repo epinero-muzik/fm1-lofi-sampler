@@ -352,7 +352,7 @@ static void page_tiles(unsigned pg, tile_t t[4])
         else { tile_int(&t[0], "CUTOFF", p[0], 0, 127); tile_int(&t[1], "RESO", p[1], 0, 127); tile(&t[2], "TYPE", p[2] < 43 ? "LOWPASS" : p[2] < 86 ? "HIGHPASS" : "BANDPASS", p[2] * 100 / 127); }
         tile_int(&t[3], "SEND", z->send[fx_sel], 0, 127); break; }
     case PG_SEL: tile(&t[0], "ZONE", sl ? sl->name : "-", -1); tile(&t[1], "STATE", z->mute ? "MUTED" : "ON", -1); tile(&t[2], "SOLO", "TURN", -1); tile(&t[3], "ALL ON", "TURN", -1); break;
-    case PG_SAVE: tile(&t[0], "SAVE", "TURN", -1); tile(&t[1], "CLR PAT", "TURN", -1); tile(&t[2], "CLR ALL", "TURN", -1); tile(&t[3], "COPY TO", st.pattern < 7 ? "NEXT" : "-", -1); break;
+    case PG_SAVE: tile(&t[0], "SAVE", "TURN", -1); tile(&t[1], "CLR PAT", "<ZONE", -1); tile(&t[2], "CLR ALL", "TURN", -1); tile(&t[3], "COPY TO", st.pattern < 7 ? "NEXT" : "-", -1); break;
     case PG_ARP: { le_arp_t *a = le_arp(); tile(&t[0], "RATE", ratn[a->rate & 3], -1); tile(&t[1], "DIRECT", dirn[a->dir & 3], -1); n = (unsigned)fmt_int(b, a->range); n = put(b, n, " OCT"); tile(&t[2], "RANGE", b, (a->range - 1) * 33);
         n = (unsigned)fmt_int(b, a->gate); b[n++] = '%'; b[n] = 0; tile(&t[3], "GATE", b, a->gate); break; }
     case PG_REC: { static const char *const sty[2] = {"CLEAN", "SP-1200"}, *const trg[4] = {"AT ONCE", "LOW", "MEDIUM", "HIGH"}, *const aft[5] = {"NONE", "4 EVEN", "8 EVEN", "16 EVEN", "HITS"}, *const rs[3] = {"IDLE", "ARMED", "REC"};
@@ -389,7 +389,12 @@ static void page_adjust(unsigned pg, unsigned k, int d, uint32_t now)
         else if (k == 1) { z->mute = sgn > 0; if (z->mute) le_zone_cut((unsigned)az); }
         else if (k == 2 && in) { for (unsigned i = 0; i < in->n_slots; i++) { le_zone(i)->mute = sgn > 0 && (int)i != az; if (le_zone(i)->mute) le_zone_cut(i); } if (sgn > 0) le_zone((unsigned)az)->mute = 0; }
         else if (k == 3 && in) for (unsigned i = 0; i < in->n_slots; i++) le_zone(i)->mute = 0; break;
-    case PG_SAVE: if (sgn > 0) { if (k == 0) say(tail_save() == 0 ? "SAVED" : "NOT SAVED", now); else if (k == 1) { le_seq_clear(); say("PATTERN CLEARED", now); } else if (k == 2) { le_seq_clear_all(); say("ALL CLEARED", now); } else if (st.pattern < 7) { le_seq_copy((unsigned)st.pattern + 1); say("COPIED", now); } } break;
+    case PG_SAVE: if (sgn > 0) { if (k == 0) say(tail_save() == 0 ? "SAVED" : "NOT SAVED", now); else if (k == 1) { le_seq_clear(); say("PATTERN CLEARED", now); } else if (k == 2) { le_seq_clear_all(); say("ALL CLEARED", now); } else if (st.pattern < 7) { le_seq_copy((unsigned)st.pattern + 1); say("COPIED", now); } }
+        else if (k == 1) {      /* KNOB2 left: clear only the notes of the zone OCT has selected; ALGORITHM left brings them back */
+            if (st.state == LS_REC || st.state == LS_COUNTIN || st.state == LS_FREE) say("STOP RECORDING FIRST", now);
+            else if (!le_seq_zone_notes(bank)) say("NO NOTES OF THIS ZONE", now);
+            else { static char zm[28]; unsigned n = put(zm, 0, "ZONE "); n += (unsigned)fmt_int(zm + n, (int)bank + 1); put(zm, n, " CLEARED"); le_seq_clear_zone(bank); say(zm, now); } }
+        break;
     case PG_ARP: { le_arp_t *a = le_arp(); if (k == 0) a->rate = (uint8_t)bump(a->rate, sgn, 0, 3); else if (k == 1) a->dir = (uint8_t)bump(a->dir, sgn, 0, 3); else if (k == 2) a->range = (uint8_t)bump(a->range, sgn, 1, 4); else a->gate = (uint8_t)bump(a->gate, d * 5, 5, 100); break; }
     case PG_REC: if (k == 2) { if (sgn > 0 && !le_rec_state()) rec_start(now); else if (sgn < 0 && le_rec_state()) rec_stop(now); else if (sgn < 0) { if (le_rec_erase() == 0) { chop_mode = 0; wave_slot = -1; v_slot = -1; if (az >= (int)(le_info() ? le_info()->n_slots : 0)) az = 0; say("ERASED", now); } else say("NOTHING TO ERASE", now); dirty |= 3; } }
         else if (le_rec_state()) say("STOP FIRST", now); else if (k == 0) rec_style = (uint8_t)(sgn > 0); else if (k == 1) rec_trig = (uint8_t)bump(rec_trig, sgn, 0, 3); else rec_after = (uint8_t)bump(rec_after, sgn, 0, 4);

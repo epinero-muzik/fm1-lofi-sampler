@@ -57,7 +57,7 @@ typedef struct { uint16_t tick; uint8_t note, vel, on, fresh, pass, pad; } sev_t
 static struct {
     volatile uint8_t state, pattern, quant, metro, countin, beats, bars[LS_PATTERNS]; volatile uint16_t bpm, count[LS_PATTERNS];
     sev_t ev[LS_PATTERNS][LS_MAX_EVENTS];
-    uint32_t tick, abs, acc, loop_ticks, count_tick, step_q16, tpb; uint8_t pass_id; uint8_t undo_d[LS_PATTERNS], undo_n[LS_PATTERNS][LS_UNDO_MAX];   /* undo: the notes of an undone pass stay in the array just after the live ones (count) and are brought back by redo; undo_n = sizes of those passes, newest on top. abs: ticks since the transport started; every pattern plays at abs % its length, so patterns stay in step */
+    uint32_t tick, abs, acc, loop_ticks, count_tick, step_q16, tpb; uint8_t pass_id; uint8_t undo_d[LS_PATTERNS], undo_n[LS_PATTERNS][LS_UNDO_MAX], undo_zc[LS_PATTERNS];   /* undo: the notes of an undone pass stay in the array just after the live ones (count) and are brought back by redo; undo_n = sizes of those passes, newest on top. abs: ticks since the transport started; every pattern plays at abs % its length, so patterns stay in step */
     int8_t off_shift[256]; uint16_t on_tick[256]; uint8_t held[256]; uint8_t open_[256]; uint8_t freemode, armed; int click_pos; uint8_t click_accent;
     /* song mode: a chain of (pattern, repeats). song_on = PLAY from stop runs the chain; song_run = it is running now */
     uint8_t sg_pat[LS_SONG_MAX], sg_rep[LS_SONG_MAX]; volatile uint8_t song_len, song_on, song_run, song_pos, song_left;
@@ -135,7 +135,7 @@ int le_bind(const uint8_t *pack, uint32_t bytes)
 {
     g.bound = 0; g.ev_r = g.ev_w;
     ch.slot = -1; ch.n = 0;
-    memset(g.v, 0, sizeof g.v); q.state = LS_STOP; q.song_len = 0; q.song_on = 0; q.song_run = 0; memset((void *)q.count, 0, sizeof q.count); memset(q.undo_d, 0, sizeof q.undo_d); memset(q.held, 0, sizeof q.held); ar.n = 0; ar.cur = -1; g.punch = 0;
+    memset(g.v, 0, sizeof g.v); q.state = LS_STOP; q.song_len = 0; q.song_on = 0; q.song_run = 0; memset((void *)q.count, 0, sizeof q.count); memset(q.undo_d, 0, sizeof q.undo_d); memset(q.undo_zc, 0, sizeof q.undo_zc); memset(q.held, 0, sizeof q.held); ar.n = 0; ar.cur = -1; g.punch = 0;
     if (!pack) return 0;
     if (lfp_parse(pack, bytes, &g.info)) return -1;
     rec.state = 0; rec.cstate = 0; rec.have = 0; dly_clear(); rec.ps = g.info.n_slots;       /* a new pack: the recording is gone, its slot is the next one */
@@ -310,7 +310,7 @@ static FM1_AUDIO_CODE int32_t hermite(int32_t y0, int32_t y1, int32_t y2, int32_
     return (int32_t)(r + y1);
 }
 /* ---------------- sequencer (runs in the audio interrupt, block accurate) ---------------- */
-enum { SC_PLAY = EV_SEQ, SC_STOP, SC_REC, SC_CLEAR, SC_UNDO, SC_SELECT, SC_BARS, SC_BPM, SC_QUANT, SC_METRO, SC_CLEARALL, SC_COPY, SC_BEATS, SC_FREEMODE, SC_REDO };
+enum { SC_PLAY = EV_SEQ, SC_STOP, SC_REC, SC_CLEAR, SC_UNDO, SC_SELECT, SC_BARS, SC_BPM, SC_QUANT, SC_METRO, SC_CLEARALL, SC_COPY, SC_BEATS, SC_FREEMODE, SC_REDO, SC_CLEARZONE };
 static FM1_AUDIO_CODE unsigned grid(void) { static FM1_AUDIO_DATA const uint8_t g_[4] = {1, 48, 24, 12}; return g_[q.quant & 3]; }
 static FM1_AUDIO_CODE void seq_calc(void)      /* in RAM: the song chain calls it from the audio interrupt at every pattern wrap, also while the flash is being written */
 {
@@ -406,10 +406,16 @@ static FM1_AUDIO_CODE void seq_cmd(const event_t *e)
     case SC_CLEAR: if (q.state == LS_FREE) break; memset(q.open_, 0, sizeof q.open_); q.count[q.pattern] = 0; q.undo_d[q.pattern] = 0; seq_release_all(); break;
     case SC_CLEARALL: if (q.state == LS_FREE) break; memset(q.open_, 0, sizeof q.open_); for (unsigned p = 0; p < LS_PATTERNS; p++) { q.count[p] = 0; q.undo_d[p] = 0; } seq_release_all(); break;
     case SC_COPY: if (e->key < LS_PATTERNS && e->key != q.pattern) { unsigned to = e->key; memcpy(q.ev[to], q.ev[q.pattern], sizeof q.ev[to]); q.count[to] = q.count[q.pattern]; q.undo_d[to] = 0; q.bars[to] = q.bars[q.pattern]; for (unsigned i = 0; i < q.count[to]; i++) q.ev[to][i].fresh = 0; } break;
-    case SC_UNDO: { unsigned p = q.pattern, c = q.count[p], m = 0; if (q.state == LS_REC || q.state == LS_COUNTIN || q.state == LS_FREE || !c || q.undo_d[p] >= LS_UNDO_MAX) break;     /* take back the last recorded pass: the notes that share the pass number of the newest one */
+    case SC_UNDO: { unsigned p = q.pattern, c = q.count[p], m = 0;
+        if (q.undo_zc[p] && q.undo_d[p] == 1 && q.state != LS_REC && q.state != LS_COUNTIN && q.state != LS_FREE) { q.count[p] = (uint16_t)(c + q.undo_n[p][--q.undo_d[p]]); q.undo_zc[p] = 0; seq_release_all(); break; }      /* the last thing was 'clear a zone': bring its notes back */
+        if (q.state == LS_REC || q.state == LS_COUNTIN || q.state == LS_FREE || !c || q.undo_d[p] >= LS_UNDO_MAX) break;     /* take back the last recorded pass: the notes that share the pass number of the newest one */
         const sev_t *s = q.ev[p]; while (m < c && s[c - 1 - m].pass == s[c - 1].pass) m++;
-        q.undo_n[p][q.undo_d[p]++] = (uint8_t)m; q.count[p] = (uint16_t)(c - m); memset(q.open_, 0, sizeof q.open_); seq_release_all(); } break;
-    case SC_REDO: { unsigned p = q.pattern; if (q.state == LS_REC || q.state == LS_COUNTIN || q.state == LS_FREE || !q.undo_d[p]) break;
+        q.undo_zc[p] = 0; q.undo_n[p][q.undo_d[p]++] = (uint8_t)m; q.count[p] = (uint16_t)(c - m); memset(q.open_, 0, sizeof q.open_); seq_release_all(); } break;
+    case SC_CLEARZONE: { unsigned p = q.pattern, c = q.count[p], w = 0, bk = e->key; if (q.state == LS_REC || q.state == LS_COUNTIN || q.state == LS_FREE) break;
+        sev_t *s = q.ev[p]; q.undo_d[p] = 0;
+        for (unsigned i = 0; i < c; i++) if ((s[i].note >> 5) != bk) { sev_t t = s[i]; if (i > w) memmove(&s[w + 1], &s[w], (i - w) * sizeof t); s[w++] = t; }      /* stable: the notes of other zones first, the cleared ones just behind them */
+        if (w < c) { q.undo_n[p][0] = (uint8_t)(c - w); q.undo_d[p] = 1; q.undo_zc[p] = 1; q.count[p] = (uint16_t)w; memset(q.open_, 0, sizeof q.open_); seq_release_all(); } } break;
+    case SC_REDO: { unsigned p = q.pattern; if (q.state == LS_REC || q.state == LS_COUNTIN || q.state == LS_FREE || !q.undo_d[p] || (q.undo_zc[p] && q.undo_d[p] == 1)) break;
         q.count[p] = (uint16_t)(q.count[p] + q.undo_n[p][--q.undo_d[p]]); seq_release_all(); } break;
     case SC_SELECT: if (e->key < LS_PATTERNS && q.state != LS_FREE) { int was = q.state; q.song_run = 0; seq_close_open(); if (was != LS_STOP) { seq_release_all(); if (was == LS_COUNTIN) q.state = LS_PLAY; } q.pattern = e->key; seq_calc(); if (was != LS_STOP) q.tick = q.abs % q.loop_ticks; } break;   /* keep the position on the shared clock */
     case SC_BARS: if (q.state == LS_FREE) break; seq_close_open(); q.bars[q.pattern] = e->key; q.undo_d[q.pattern] = 0; seq_calc(); { sev_t *s = q.ev[q.pattern]; unsigned n = 0; for (unsigned i = 0; i < q.count[q.pattern]; i++) if (s[i].tick < q.loop_ticks) s[n++] = s[i]; q.count[q.pattern] = (uint16_t)n; } q.tick = q.abs % q.loop_ticks; break;
@@ -497,9 +503,11 @@ void le_seq_copy(unsigned to) { seq_ev(SC_COPY, to, 0); }
 void le_seq_undo(void) { seq_ev(SC_UNDO, 0, 0); }
 void le_seq_redo(void) { seq_ev(SC_REDO, 0, 0); }
 unsigned le_seq_undo_steps(void)     /* how many passes of the selected pattern can still be taken back (at most LS_UNDO_MAX) */
-{ unsigned p = q.pattern, c = q.count[p], n = 0, room = LS_UNDO_MAX - q.undo_d[p]; const sev_t *s = q.ev[p];
+{ unsigned p = q.pattern, c = q.count[p], n = 0, room = LS_UNDO_MAX - q.undo_d[p]; const sev_t *s = q.ev[p]; if (q.undo_zc[p] && q.undo_d[p] == 1) return 1;
   while (c && n < room) { uint8_t ps = s[c - 1].pass; while (c && s[c - 1].pass == ps) c--; n++; } return n; }
-unsigned le_seq_redo_steps(void) { return q.undo_d[q.pattern]; }
+unsigned le_seq_redo_steps(void) { return q.undo_zc[q.pattern] && q.undo_d[q.pattern] == 1 ? 0 : q.undo_d[q.pattern]; }
+void le_seq_clear_zone(unsigned bank) { seq_ev(SC_CLEARZONE, (uint8_t)bank, 0); }       /* drop the notes of one zone (OCT bank) from the selected pattern; undo brings them back */
+unsigned le_seq_zone_notes(unsigned bank) { unsigned p = q.pattern, n = 0; for (unsigned i = 0; i < q.count[p]; i++) n += q.ev[p][i].on && (q.ev[p][i].note >> 5) == bank; return n; }
 void le_seq_select(unsigned p) { seq_ev(SC_SELECT, p, 0); }
 void le_seq_set_bars(unsigned b) { seq_ev(SC_BARS, b == 1 || b == 2 || b == 4 || b == 8 ? b : 2, 0); }
 void le_seq_set_beats(unsigned b) { seq_ev(SC_BEATS, b < 2 ? 2 : b > 7 ? 7 : b, 0); }

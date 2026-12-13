@@ -100,6 +100,8 @@ void le_seq_undo(void);                 /* take back the last REC pass; repeat t
 void le_seq_redo(void);                 /* bring back what the last undo took away (until a new note is recorded) */
 unsigned le_seq_undo_steps(void);       /* passes of the selected pattern that can be taken back */
 unsigned le_seq_redo_steps(void);       /* passes that can be brought back */
+void le_seq_clear_zone(unsigned bank);   /* remove the notes of one zone (OCT bank 0..7) from the selected pattern; undo brings them back */
+unsigned le_seq_zone_notes(unsigned bank);  /* how many notes of that zone the selected pattern holds */
 void le_seq_select(unsigned pattern);   /* 0..7 */
 void le_seq_set_bars(unsigned bars);    /* 1, 2, 4, 8 */
 void le_seq_set_beats(unsigned beats);  /* beats per bar 2..7 (the measure) */
