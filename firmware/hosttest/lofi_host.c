@@ -84,6 +84,8 @@ int main(int argc, char **argv) {
     /* SEL: a key mutes its sample; OCT- goes back to the kit zone */
     press_btn(0); CHECK(bank == 0, "OCT- back to zone 1"); { int lit = 0; for (int k = 0; k < 27; k++) lit += led[14 + k]; tick(4); lit = 0; for (int k = 0; k < 27; k++) lit += led[14 + k]; CHECK(lit == 9, "a kit lights only its %d filled keys", lit); }
     press_btn(6); ctl.keys = 1u << 2; tick(2); ctl.keys = 0; tick(2); { unsigned v0 = le_zone(1)->vol, v2 = le_zone(2)->vol, v3 = le_zone(3)->vol; turn(4, -10); CHECK(az == 2 && le_zone(2)->vol < v2 && le_zone(1)->vol == v0 && le_zone(3)->vol == v3, "EDIT K3 on a kit key changes only that key (az %d: vol %u/%u/%u)", az, le_zone(1)->vol, le_zone(2)->vol, le_zone(3)->vol); le_zone(2)->vol = (uint8_t)v2; }
+    press_btn(8); { unsigned b0 = le_bank_gain(0), b1 = le_bank_gain(1); turn(3, -5); CHECK(le_bank_gain(bank) < 100 && le_bank_gain(bank ? 0 : 1) == 100, "HOME K2 changes only the volume of the current zone (zone %u: %u/%u)", bank, le_bank_gain(0), le_bank_gain(1)); le_set_bank_gain(0, b0); le_set_bank_gain(1, b1); }
+    { uint8_t sb[600]; le_set_bank_gain(1, 70); unsigned n = le_settings_export(sb, sizeof sb); le_set_bank_gain(1, 100); CHECK(n > 0 && le_settings_import(sb, n) == 0 && le_bank_gain(1) == 70, "zone volumes survive a save and load (%u)", le_bank_gain(1)); le_set_bank_gain(1, 100); }
     press_btn(3); ctl.keys = 1u << 3; tick(2); ctl.keys = 0; tick(2); shot("sel"); CHECK(le_zone(3)->mute == 1 && !led[14 + 3], "SEL: key 3 muted zone 3 (LED of the key went dark)");
     ctl.keys = 1u << 3; tick(2); ctl.keys = 0; tick(2); CHECK(le_zone(3)->mute == 0 && led[14 + 3], "SEL: pressing it again unmutes");
     /* FX: keys are punch-ins, tiles edit the effects */

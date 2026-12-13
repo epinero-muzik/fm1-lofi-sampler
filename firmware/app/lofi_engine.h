@@ -25,6 +25,8 @@ int le_get_speed(void);
 void le_set_bend(int semitones_x100);  /* pitch bend in 1/100 semitone */
 void le_set_level(unsigned level);     /* master 0..127 */
 unsigned le_get_level(void);
+unsigned le_bank_gain(unsigned bank);                  /* volume of a whole zone (OCT bank 0..7), 100 = unity */
+void le_set_bank_gain(unsigned bank, unsigned v);   /* 0..127 */
 unsigned le_voices_active(void);
 const uint8_t *le_pack(void);          /* the bound pack image */
 uint32_t le_sounding_keys(unsigned bank);   /* bit k = a voice of key k of the zone is sounding (key held, or a note of the sequencer / arpeggiator / MIDI) */
