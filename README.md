@@ -13,6 +13,8 @@ A lo-fi sampler that runs **on the M-VAVE FM-1 itself**, plus a **web editor** (
 
 See [docs/STATUS.md](docs/STATUS.md) for the verification matrix, the open risks and the known limitations.
 
+**New here? Start with the [Chopbox OS workflow guide](docs/CHOPBOX_OS_GUIDE.md)**: 17 illustrated steps from flashing to backing up your song ([PDF version](docs/Chopbox_OS_Guide.pdf)).
+
 ## Screenshots
 
 | Web editor: zones | Web editor: slicer |
@@ -34,6 +36,7 @@ A zone is a bank of 27 keys, switched with OCT- / OCT+. It is either a kit (one 
 
 | File | Content |
 |---|---|
+| [docs/CHOPBOX_OS_GUIDE.md](docs/CHOPBOX_OS_GUIDE.md) | **Chopbox OS workflow guide**: 17 illustrated steps, flash to backup ([PDF](docs/Chopbox_OS_Guide.pdf)) |
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | How to use the instrument: panel, every screen, zones, scales, sequencer, uploading a pack |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Hardware limits, repository layout, how the pieces fit, design decisions and why |
 | [docs/CODEC.md](docs/CODEC.md) | The 2-bit codec: format, encoder, quality numbers |
