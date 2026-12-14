@@ -139,6 +139,22 @@ int main(int argc, char **argv) {
         tick(40); turn(1, 1); tick(3); CHECK(le_seq_zone_notes(0) == z0, "nothing to redo after a zone undo"); press_btn(8); tick(3); }
       le_seq_clear(); tick(3); le_seq_select(keep_p); tick(3);
     }
+    { /* patterns and settings follow the zones, not the exact samples */
+      uint8_t a0 = le_zone(0)->a, v0 = le_zone(1)->vol; le_zone(1)->vol = 77; le_zone(0)->a = 33; unsigned pc = le_seq_pattern_count(2); CHECK(pc > 0, "pattern C holds notes (%u)", pc); CHECK(tail_save() == 0, "saved for the layout test");
+      const lfp_info_t *in = le_info(); uint32_t o0 = in->slot[6].offset, o1 = in->slot[8].offset + lofi_encoded_bytes(in->slot[8].frames);
+      for (uint32_t x = o0; x < o1; x++) flash[2 * 4096 + x] ^= 0x5a;       /* other sounds on the last three keys (the flash is only ever cleared in the test, so flip bits of bytes that stay valid) */
+      dev.pack_crc = lf_crc32(0, flash + 2 * 4096, dev.pack_size); le_zone(1)->vol = 100; le_zone(0)->a = 0; le_all_off();
+      { int r = bind_pack(); CHECK(r == 0 && le_seq_pattern_count(2) == pc && le_zone(1)->vol == 77 && le_zone(0)->a == 33, "after other sounds on the last 3 keys the patterns and settings are still there (%u notes, vol %u, attack %u)", le_seq_pattern_count(2), le_zone(1)->vol, le_zone(0)->a); }
+      /* an old save (tied to the pack crc) is read once and moved to the new key */
+      { uint32_t at = (FLASH_BYTES / 4096 - 2) * 4096; uint8_t *tb = flash + at; unsigned a = tb[8] | tb[9] << 8, b = tb[10] | tb[11] << 8, n = lf_g32(tb + 4) & 0xffff;
+        CHECK(lf_g32(tb + 4) >> 16 == 0x4c59u && n > 0, "the new key is in the flash (%08x)", (unsigned)lf_g32(tb + 4));
+        lf_p32(tb + 4, dev.pack_crc); lf_p32(tb + 12, lf_crc32(0, tb + 16, a + b));      /* an old firmware's save */
+        le_zone(1)->vol = 100; int r = bind_pack(); CHECK(r == 0 && le_seq_pattern_count(2) == pc && le_zone(1)->vol == 77, "an old save still loads (%u notes, vol %u)", le_seq_pattern_count(2), le_zone(1)->vol);
+        CHECK(lf_g32(tb + 4) >> 16 == 0x4c59u, "and is saved again under the new key (%08x)", (unsigned)lf_g32(tb + 4)); }
+      /* another layout: a key moved, so the patterns are not applied */
+      { uint8_t *h = flash + 2 * 4096 + 64 + 32 * 3 + 16, was = h[0]; h[0] = h[1] = 25; dev.pack_crc = lf_crc32(0, flash + 2 * 4096, dev.pack_size); le_zone(1)->vol = 100;
+        int r = bind_pack(); CHECK(r == 0 && le_seq_pattern_count(2) == 0 && le_zone(1)->vol != 77, "a pack with a different key layout gets none of them (%u notes, vol %u)", le_seq_pattern_count(2), le_zone(1)->vol);
+        h[0] = h[1] = was; dev.pack_crc = lf_crc32(0, flash + 2 * 4096, dev.pack_size); r = bind_pack(); CHECK(r == 0 && le_seq_pattern_count(2) == pc, "back to the first layout: they are back (%u notes)", le_seq_pattern_count(2)); } le_zone(0)->a = a0; le_zone(1)->vol = v0; tail_save(); }
     { /* SETUP page: click volume */
       press_btn(8); tick(3); for (int i = 0; i < 4; i++) press_btn(9); tick(3); CHECK(page == PG_SET, "SAVE four times reaches SETUP (page %d)", page);
       unsigned v0 = le_seq_get_click_vol(); turn(2, 1); tick(3); CHECK(le_seq_get_click_vol() == v0 + 1 && v0 == 6, "SETUP KNOB1 raises the click volume (%u -> %u)", v0, le_seq_get_click_vol());

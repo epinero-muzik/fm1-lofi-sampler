@@ -1007,8 +1007,9 @@ int le_rec_take(const lfp_slot_t **slot, const uint8_t **data, uint32_t *bytes) 
 int le_settings_import(const uint8_t *b, unsigned len)
 {
     if (len < 6 || b[0] != 'L' || b[1] != 'F' || b[2] != 'S' || b[3] != 'T' || b[4] != 2 || !g.bound) return -1;
-    unsigned n = b[5], o = 6; if (n != (unsigned)rec.ps || len < o + n * 24 + 24) return -2;
+    unsigned n = b[5], o = 6, m = n < (unsigned)rec.ps ? n : (unsigned)rec.ps; if (!n || len < o + n * 24 + 24) return -2;      /* a pack with more or fewer zones than the settings were made for: the zones they have in common get their settings */
     for (unsigned i = 0; i < n; i++) {
+        if (i >= m) { o += 24; continue; }
         le_zone_t *z = &g.zone[i];
         z->a = b[o++] & 127; z->d = b[o++] & 127; z->s = b[o++] & 127; z->r = b[o++] & 127; z->lfo_rate = b[o++] & 127; z->lfo_depth = b[o++] & 127; z->lfo_shape = b[o++] & 3; z->lfo_target = b[o++] % 3;
         z->vol = b[o++] & 127; z->mute = b[o++] & 1; z->rev = b[o++] & 1; z->oct = (int8_t)clampi((int8_t)b[o++], -3, 3); z->send[0] = b[o++] & 127; z->send[1] = b[o++] & 127; z->send[2] = b[o++] & 127; z->send[3] = b[o++] & 127;

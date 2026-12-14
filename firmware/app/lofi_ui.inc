@@ -177,24 +177,35 @@ static void say(const char *t, uint32_t now) { msg_text = t; msg_until = now + 1
 
 /* ---- persistence: the last two sectors of the partition keep the loops and the settings of the pack: 'LFPS', pack crc, lengths, crc, payload ---- */
 static uint8_t tail_buf[2 * LF_SECTOR];
+static uint8_t slot_hash(const lfp_slot_t *t) { uint32_t h = t->lo * 31u + t->hi * 7u + (t->lo != t->hi ? t->frames / 640u * 131u : 0u); return (uint8_t)(h ^ h >> 8 ^ h >> 16); }      /* what a zone is for the saved patterns: its keys (and the length of a keyboard sample), not the sound */
+static int tail_save_x(int with_take);
 static void tail_load(void)
 {
     uint32_t at = fm1_flash_size() / LF_SECTOR - 2;
     if (fm1_flash_read(at * LF_SECTOR, tail_buf, sizeof tail_buf)) return;
-    if (lf_g32(tail_buf) != 0x53504c46u || lf_g32(tail_buf + 4) != dev.pack_crc) return;     /* 'LFPS', and only for the pack they were made for */
-    unsigned a = tail_buf[8] | tail_buf[9] << 8, b = tail_buf[10] | tail_buf[11] << 8;
-    if (a + b > sizeof tail_buf - 16 || lf_g32(tail_buf + 12) != lf_crc32(0, tail_buf + 16, a + b)) return;
+    if (lf_g32(tail_buf) != 0x53504c46u) return;     /* 'LFPS' */
+    uint32_t key = lf_g32(tail_buf + 4); const lfp_info_t *in = le_info();
+    unsigned a = tail_buf[8] | tail_buf[9] << 8, b = tail_buf[10] | tail_buf[11] << 8, n = 0, legacy = key == dev.pack_crc, v2 = key >> 16 == 0x4c59u;
+    if (!legacy && !v2) return;                      /* made for another pack */
+    if (v2) n = key & 0xffffu;
+    if (v2 && (!n || !in)) return;
+    if (a + b + n > sizeof tail_buf - 16 || lf_g32(tail_buf + 12) != lf_crc32(0, tail_buf + 16, a + b + n)) return;
+    if (v2) { unsigned have = in->n_slots, m = n < have ? n : have; for (unsigned i = 0; i < m; i++) if (tail_buf[16 + a + b + i] != slot_hash(&in->slot[i])) return; }      /* the same keys in the zones they share: the patterns fit, whatever the samples are now */
     if (a) (void)le_seq_import(tail_buf + 16, a);
     if (b) (void)le_settings_import(tail_buf + 16 + a, b);
     unsaved = 0;
+    if (legacy && in && in->n_slots) (void)tail_save_x(0);      /* saved by an older firmware: from now on they are tied to the zones, not to the exact pack */
 }
 static int tail_save_x(int with_take)
 {
     struct le_seq_status st; le_seq_status_get(&st); if (st.state == LS_REC || st.state == LS_COUNTIN || st.state == LS_FREE) return -1;
     memset(tail_buf, 0xff, sizeof tail_buf);
     unsigned a = le_seq_export(tail_buf + 16, 7000), b = (with_take ? le_settings_export_take : le_settings_export)(tail_buf + 16 + a, sizeof tail_buf - 16 - a);
-    lf_p32(tail_buf, 0x53504c46u); lf_p32(tail_buf + 4, dev.pack_crc); tail_buf[8] = (uint8_t)a; tail_buf[9] = (uint8_t)(a >> 8); tail_buf[10] = (uint8_t)b; tail_buf[11] = (uint8_t)(b >> 8);
-    lf_p32(tail_buf + 12, lf_crc32(0, tail_buf + 16, a + b));
+    const lfp_info_t *in = le_info(); unsigned zn = in ? (with_take || le_rec_slot() < 0 ? in->n_slots : (unsigned)le_rec_slot()) : 0;      /* the zones the settings are for */
+    if (zn > LFP_SLOTS || 16 + a + b + zn > sizeof tail_buf) zn = 0;
+    for (unsigned i = 0; i < zn; i++) tail_buf[16 + a + b + i] = slot_hash(&in->slot[i]);
+    lf_p32(tail_buf, 0x53504c46u); lf_p32(tail_buf + 4, zn ? 0x4c590000u | zn : dev.pack_crc); tail_buf[8] = (uint8_t)a; tail_buf[9] = (uint8_t)(a >> 8); tail_buf[10] = (uint8_t)b; tail_buf[11] = (uint8_t)(b >> 8);
+    lf_p32(tail_buf + 12, lf_crc32(0, tail_buf + 16, a + b + zn));
     uint32_t off = (fm1_flash_size() / LF_SECTOR - 2) * LF_SECTOR;
     for (unsigned s = 0; s < 2; ++s) if (fm1_flash_erase(off + s * LF_SECTOR) || fm1_flash_write(off + s * LF_SECTOR, tail_buf + s * LF_SECTOR, LF_SECTOR)) return -2;
     unsaved = 0; return 0;
