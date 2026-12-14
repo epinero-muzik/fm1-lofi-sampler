@@ -67,3 +67,11 @@ Requests with replies are retried with the same `seq`; replies with another `seq
 ## Using the protocol from your own tool
 
 Any MIDI SysEx sender can speak it: build frames as above, send HELLO, BEGIN, the DATA blocks of the image, QUERY, END. `core/dev_server.c` is the device side as a stdin/stdout process (hex frames in, hex replies out) used by `tools/e2e/E2E.java` to run the real Java `Uploader` against the real C device code.
+
+
+## Project backup and restore (commands 8..10)
+
+* `8 RDPACK (sector u16, block u8)` -> status, sector, block, 128 bytes: the committed pack, read back block by block (CRC32 of the whole image is checked against the HELLO reply).
+* `9 RDTAIL (block u8 0..63)` -> status, block, 128 bytes: the 8 KB (the last two flash sectors) that hold the saved patterns, the song and the settings (chops, zone settings, volumes).
+* `10 WRTAIL (block u8, 128 bytes, crc16)` -> status, block: writes them back in order (a retry of the block just taken is answered ok); a sector is programmed after its 32nd block and after block 63 the firmware loads the patterns, song and settings (`tail_load`). A restore is: BEGIN/DATA/END of the pack, then 64 WRTAIL blocks.
+* The web editor stores both in one `.chopbox` file: 32 byte header ('CBXP', version 1, pack size, pack CRC32, tail size) + pack + tail. Tests: `web/test/test_project.js` (against the C device over a lossy link) and the firmware host harness.

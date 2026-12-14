@@ -495,6 +495,7 @@ static void protocol_pump(uint32_t now)
         size_t r = lf_dev_handle(&dev, m, n, reply_buf);
         upload_seen = now; upload_active = 1;
         if (r) { reply_len = (uint8_t)r; reply_port = rxq[rx_tail].source & 3U; if (fm1_midi_send_port(reply_port, reply_buf, r) != -2) reply_len = 0; }
+        if (dev.tail_done) { dev.tail_done = 0; tail_load(); dirty |= 3; }      /* a project restore wrote the saved patterns, song and settings: load them now */
         if (cmd == LF_END || cmd == LF_DELETE || cmd == LF_ABORT) { bound_seen = (uint8_t)(bind_pack() == 0); az = 0; dirty |= 3; }
         rxq[rx_tail].length = 0; rx_tail = (uint8_t)((rx_tail + 1) % QN); ++handled;
         if (reply_len) break;

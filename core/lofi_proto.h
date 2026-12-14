@@ -11,6 +11,10 @@
  *   5 END     (pack_crc u32)                      -> status  (verifies CRC32 of the whole image in flash, then commits; a repeated END of the
  *                                                    already committed pack answers ok, so a lost reply can be retried)
  *   6 ABORT   ()  7 DELETE ()                     -> status
+ *   8 RDPACK  (sector u16, block u8)              -> status, sector u16, block u8, 128 B   read the committed pack back (project backup)
+ *   9 RDTAIL  (block u8 0..63)                    -> status, block u8, 128 B               read the 8 KB of saved patterns, song and settings
+ *  10 WRTAIL  (block u8 0..63, 128 B, crc16 u16)  -> status, block u8                      write them back, in order; a sector is programmed after its 32nd block,
+ *                                                    after block 63 the device loads them (project restore; the pack goes first with BEGIN/DATA/END)
  * status: 0 ok, 1 no space, 2 bad argument, 3 wrong state, 4 crc mismatch, 5 flash io error.
  * Flash: sectors 0,1 = commit records (alternate by generation, power-loss safe), sectors 2.. = pack image, the last two sectors = saved loops and settings (firmware).
  * BEGIN first invalidates the old pack, so an interrupted upload leaves an empty bank, never a half pack. */
@@ -22,7 +26,8 @@
 #define LF_BLOCK 128u
 #define LF_BLOCKS 32u
 #define LF_MAXMSG 192u
-enum { LF_HELLO=1, LF_BEGIN, LF_DATA, LF_QUERY, LF_END, LF_ABORT, LF_DELETE };
+enum { LF_HELLO=1, LF_BEGIN, LF_DATA, LF_QUERY, LF_END, LF_ABORT, LF_DELETE, LF_RDPACK, LF_RDTAIL, LF_WRTAIL };
+#define LF_TAIL_BLOCKS 64u
 enum { LF_OK=0, LF_NOSPACE, LF_BADARG, LF_STATE, LF_CRC, LF_IO };
 enum { LF_EMPTY=0, LF_PACK=1, LF_UPLOADING=2 };
 
@@ -52,7 +57,7 @@ static inline int lf_parse(const uint8_t *m, size_t n, unsigned *cmd, unsigned *
 /* ---------------- device side ---------------- */
 typedef struct { void *ctx; uint32_t size;   /* bytes of the user partition */
     int (*read)(void*, uint32_t off, void *p, size_t n); int (*write)(void*, uint32_t off, const void *p, size_t n); int (*erase)(void*, uint32_t sector_off); } lf_flash_t;
-typedef struct { lf_flash_t fl; uint8_t secbuf[LF_SECTOR]; uint32_t mask, gen, pack_size, pack_crc; uint16_t next, total; uint8_t state; } lf_dev_t;
+typedef struct { lf_flash_t fl; uint8_t secbuf[LF_SECTOR]; uint32_t mask, gen, pack_size, pack_crc; uint16_t next, total; uint8_t state; int16_t tail_last; uint8_t tail_done; } lf_dev_t;
 #define LF_REC_MAGIC 0x4d43464cu  /* 'LFCM' */
 static inline uint32_t lf_data_sectors(const lf_dev_t *d){ return d->fl.size/LF_SECTOR - 4; }   /* minus the two commit records and the two sectors of the saved loops + settings */
 static inline unsigned lf_blocks_in(const lf_dev_t *d, unsigned s){
@@ -68,7 +73,7 @@ static inline int lf_write_record(lf_dev_t *d, unsigned state, uint32_t size, ui
     d->gen = gen; return 0; }
 /* power-on: pick the valid record with the highest generation */
 static inline void lf_dev_init(lf_dev_t *d){
-    d->mask=d->gen=d->pack_size=d->pack_crc=0; d->next=d->total=0; d->state=LF_EMPTY;
+    d->mask=d->gen=d->pack_size=d->pack_crc=0; d->next=d->total=0; d->state=LF_EMPTY; d->tail_last=-1; d->tail_done=0;
     for(unsigned s=0;s<2;s++){ uint8_t r[32]; if(d->fl.read(d->fl.ctx,s*LF_SECTOR,r,sizeof r)) continue;
         if(lf_g32(r)!=LF_REC_MAGIC || lf_g32(r+28)!=lf_crc32(0,r,28)) continue;
         uint32_t gen = lf_g32(r+4); if(gen <= d->gen && d->gen) continue;
@@ -109,6 +114,26 @@ static inline size_t lf_dev_handle(lf_dev_t *d, const uint8_t *m, size_t n, uint
         if(crc != d->pack_crc){ r[0]=LF_CRC; return lf_reply(out,cmd,seq,r,1); }
         if(lf_write_record(d,LF_PACK,d->pack_size,d->pack_crc)){ r[0]=LF_IO; return lf_reply(out,cmd,seq,r,1); }
         d->state=LF_PACK; return lf_reply(out,cmd,seq,r,1); }
+    case LF_RDPACK: { uint8_t rr[4+LF_BLOCK]; if(pn != 3) return 0; unsigned sec=p[0]|p[1]<<8, blk=p[2]; memset(rr,0,sizeof rr); rr[0]=LF_OK; rr[1]=p[0]; rr[2]=p[1]; rr[3]=p[2];
+        uint32_t off=sec*LF_SECTOR+blk*LF_BLOCK;
+        if(d->state != LF_PACK) rr[0]=LF_STATE; else if(blk >= LF_BLOCKS || off >= d->pack_size) rr[0]=LF_BADARG;
+        else { uint32_t k = d->pack_size-off > LF_BLOCK ? LF_BLOCK : d->pack_size-off; if(d->fl.read(d->fl.ctx,2*LF_SECTOR+off,rr+4,k)) rr[0]=LF_IO; }
+        return lf_reply(out,cmd,seq,rr,sizeof rr); }
+    case LF_RDTAIL: { uint8_t rr[2+LF_BLOCK]; if(pn != 1) return 0; memset(rr,0,sizeof rr); rr[0]=LF_OK; rr[1]=p[0];
+        if(d->state == LF_UPLOADING) rr[0]=LF_STATE; else if(p[0] >= LF_TAIL_BLOCKS) rr[0]=LF_BADARG;
+        else if(d->fl.read(d->fl.ctx,(d->fl.size/LF_SECTOR-2)*LF_SECTOR+p[0]*LF_BLOCK,rr+2,LF_BLOCK)) rr[0]=LF_IO;
+        return lf_reply(out,cmd,seq,rr,sizeof rr); }
+    case LF_WRTAIL: { uint8_t rr[2]; if(pn != 1+LF_BLOCK+2) return 0; unsigned blk=p[0], lb=blk%LF_BLOCKS; rr[0]=LF_OK; rr[1]=p[0];
+        if(lf_crc16(p,1+LF_BLOCK) != (p[1+LF_BLOCK] | p[2+LF_BLOCK]<<8)) return 0;
+        if(d->state == LF_UPLOADING || blk >= LF_TAIL_BLOCKS) { rr[0]=d->state == LF_UPLOADING ? LF_STATE : LF_BADARG; return lf_reply(out,cmd,seq,rr,2); }
+        if((int)blk == d->tail_last) return lf_reply(out,cmd,seq,rr,2);      /* a retry of the block that was just taken */
+        if(blk == 0) { d->mask = 0; d->tail_last = -1; d->tail_done = 0; }
+        if((int)blk != d->tail_last + 1) { rr[0]=LF_BADARG; return lf_reply(out,cmd,seq,rr,2); }
+        memcpy(d->secbuf+lb*LF_BLOCK,p+1,LF_BLOCK); d->mask |= 1u<<lb; d->tail_last = (int16_t)blk;
+        if(lb == LF_BLOCKS-1) { uint32_t off=(d->fl.size/LF_SECTOR-2+blk/LF_BLOCKS)*LF_SECTOR; d->mask = 0;
+            if(d->fl.erase(d->fl.ctx,off) || d->fl.write(d->fl.ctx,off,d->secbuf,LF_SECTOR)) { rr[0]=LF_IO; d->tail_last = -1; return lf_reply(out,cmd,seq,rr,2); }
+            if(blk == LF_TAIL_BLOCKS-1) d->tail_done = 1; }      /* tail_last stays 63: a retry of the last block (its reply was lost) is answered ok */
+        return lf_reply(out,cmd,seq,rr,2); }
     case LF_ABORT: case LF_DELETE: r[0]=LF_OK;
         if(cmd==LF_DELETE || d->state==LF_UPLOADING){ if(lf_write_record(d,LF_EMPTY,0,0)) r[0]=LF_IO; d->state=LF_EMPTY; d->pack_size=d->pack_crc=0; d->next=d->total=0; d->mask=0; }
         return lf_reply(out,cmd,seq,r,1);

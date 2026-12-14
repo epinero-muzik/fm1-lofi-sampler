@@ -3,7 +3,7 @@
 (function (LF) {
 'use strict';
 const SECTOR = 4096, BLOCK = 128, MAXMSG = 192;
-const CMD = { HELLO: 1, BEGIN: 2, DATA: 3, QUERY: 4, END: 5, ABORT: 6, DELETE: 7 };
+const CMD = { HELLO: 1, BEGIN: 2, DATA: 3, QUERY: 4, END: 5, ABORT: 6, DELETE: 7, RDPACK: 8, RDTAIL: 9, WRTAIL: 10 };
 const crcTable = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 function crc32(d, off = 0, len = d.length - off) { let c = 0xffffffff; for (let i = 0; i < len; i++) c = crcTable[(c ^ d[off + i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
 function crc16(d, n) { let c = 0xffff; for (let i = 0; i < n; i++) { c ^= d[i] << 8; for (let k = 0; k < 8; k++) c = c & 0x8000 ? ((c << 1) ^ 0x1021) & 0xffff : (c << 1) & 0xffff; } return c; }
@@ -70,6 +70,42 @@ class Uploader {
     if (p.length < 1 || p[0] !== 0) throw new Error(p.length && p[0] === 4 ? 'CRC mismatch in the FM-1 flash' : 'commit failed (status ' + (p.length ? p[0] : -1) + ')');
     progress(total, total, 'done');
   }
+  /** project backup: the committed pack, byte for byte, checked against the CRC the FM-1 reports */
+  async readPack(progress = () => {}) {
+    let p = await this.request(CMD.HELLO); if (p.length < 19 || p[0] !== 0) throw new Error('the FM-1 refused HELLO (is the lofi firmware installed?)');
+    if (p[4] !== 1) throw new Error('the FM-1 has no pack to back up'); const size = g32(p, 5), crc = g32(p, 9), out = new Uint8Array(size);
+    for (let off = 0; off < size; off += BLOCK) {
+      if (this.aborted) throw new Error('cancelled'); progress(off, size, 'reading the pack');
+      const sec = Math.floor(off / SECTOR), blk = (off % SECTOR) / BLOCK; p = await this.request(CMD.RDPACK, Uint8Array.of(sec & 255, sec >> 8, blk));
+      if (p.length < 4 + BLOCK || p[0] !== 0) throw new Error('read failed at ' + off + ' (status ' + (p.length ? p[0] : -1) + ')');
+      out.set(p.subarray(4, 4 + Math.min(BLOCK, size - off)), off);
+    }
+    if (crc32(out) !== crc) throw new Error('the pack read back does not match its CRC: try again'); progress(size, size, 'pack read'); return out;
+  }
+  /** the 8 KB the FM-1 keeps for the saved patterns, song and settings */
+  async readTail(progress = () => {}) {
+    const out = new Uint8Array(64 * BLOCK);
+    for (let blk = 0; blk < 64; blk++) { if (this.aborted) throw new Error('cancelled'); progress(blk, 64, 'reading patterns and song'); const p = await this.request(CMD.RDTAIL, Uint8Array.of(blk));
+      if (p.length < 2 + BLOCK || p[0] !== 0) throw new Error('reading the saved patterns failed (status ' + (p.length ? p[0] : -1) + ')'); out.set(p.subarray(2, 2 + BLOCK), blk * BLOCK); }
+    return out;
+  }
+  async writeTail(tail, progress = () => {}) {
+    if (tail.length !== 64 * BLOCK) throw new Error('bad saved-state size');
+    const b = new Uint8Array(1 + BLOCK + 2);
+    for (let blk = 0; blk < 64; blk++) { if (this.aborted) throw new Error('cancelled'); progress(blk, 64, 'restoring patterns and song'); b[0] = blk; b.set(tail.subarray(blk * BLOCK, (blk + 1) * BLOCK), 1);
+      const c = crc16(b, 1 + BLOCK); b[1 + BLOCK] = c & 255; b[2 + BLOCK] = c >> 8; const p = await this.request(CMD.WRTAIL, b);
+      if (p.length < 2 || p[0] !== 0) throw new Error('restoring the saved patterns failed (status ' + (p.length ? p[0] : -1) + ')'); }
+  }
 }
-LF.proto = { SECTOR, BLOCK, MAXMSG, CMD, crc32, crc16, pack7, unpack7, frame, parse, Uploader };
+/** a project file (.chopbox): header 32 bytes ('CBXP', version 1, pack size, pack crc32, tail size) + pack + saved-state area */
+const PROJ_MAGIC = 0x50584243;
+function projectBuild(pack, tail) { const h = new Uint8Array(32); p32(h, 0, PROJ_MAGIC); p32(h, 4, 1); p32(h, 8, pack.length); p32(h, 12, crc32(pack)); p32(h, 16, tail.length);
+  const o = new Uint8Array(32 + pack.length + tail.length); o.set(h, 0); o.set(pack, 32); o.set(tail, 32 + pack.length); return o; }
+function projectParse(d) {
+  if (d.length < 32 || g32(d, 0) !== PROJ_MAGIC || g32(d, 4) !== 1) throw new Error('this is not a CHOPBOX project file');
+  const ps = g32(d, 8), pc = g32(d, 12), ts = g32(d, 16); if (32 + ps + ts !== d.length || ts !== 64 * BLOCK) throw new Error('the project file is damaged (wrong size)');
+  const pack = d.subarray(32, 32 + ps), tail = d.subarray(32 + ps); if (crc32(pack) !== pc) throw new Error('the project file is damaged (the sounds do not match their checksum)');
+  return { pack: Uint8Array.from(pack), tail: Uint8Array.from(tail) };
+}
+LF.proto = { projectBuild, projectParse, SECTOR, BLOCK, MAXMSG, CMD, crc32, crc16, pack7, unpack7, frame, parse, Uploader };
 })(typeof window !== 'undefined' ? (window.LF = window.LF || {}) : (module.exports = (global.LF = global.LF || {})));

@@ -39,6 +39,7 @@ function packsView(r) {
   const file = el('input', { type: 'file', accept: '.lfp', hidden: true, id: 'lfp-input', onchange: async e => { const f = e.target.files[0]; if (!f) return; try { const p = P.parseImage(new Uint8Array(await f.arrayBuffer()), f.name.replace(/\.lfp$/i, '').slice(0, 15)); S.packs.push(p); await db.put(p); toast('imported ' + p.name); render(); } catch (err) { toast(err.message); } e.target.value = ''; } });
   r.append(el('div', { class: 'row' }, el('button', { class: 'btn primary', text: 'NEW PACK', onclick: async () => { const p = new P.Pack(); S.packs.push(p); await db.put(p); S.pack = p; S.sel = -1; render(); } }),
     el('button', { class: 'btn', text: 'IMPORT .LFP', onclick: () => file.click() }), el('button', { class: 'btn', id: 'demo-btn', text: 'ADD DEMO PACK', onclick: addDemo }), file));
+  r.append(projectBox());
   if (!S.packs.length) r.append(el('p', { class: 'note', text: 'No packs yet. Try ADD DEMO PACK (TrapKit hits, Tape Key, Shiny, Phonk bass) to see how it works.' }));
   for (const p of S.packs.slice().sort((a, b) => a.name.localeCompare(b.name))) {
     r.append(el('div', { class: 'card', onclick: () => { S.pack = p; S.sel = p.slots.length ? 0 : -1; render(); } }, el('div', { class: 'title', text: p.name }),
@@ -212,6 +213,38 @@ function uploadBox() {
     el('div', { class: 'row' }, el('button', { class: 'btn', id: 'connect', text: 'CONNECT', onclick: connect }), sel, el('button', { class: 'btn primary', id: 'go', text: 'UPLOAD', onclick: go }), el('button', { class: 'btn', text: 'CANCEL', onclick: () => up && (up.aborted = true) })),
     prog, el('div', { class: 'note', id: 'stage', text: S.stage }), logEl, el('div', { class: 'note', id: 'status' }));
   fillOutputs(); return box;
+}
+
+/* ------------------------------------------------------------------ project backup / restore */
+function projectBox() {
+  const box = el('div', { class: 'upload' }), sel = el('select', { id: 'proj-out' }), prog = el('div', { class: 'bar big' }, el('div', { id: 'pprog', style: 'width:0%' })), st = el('div', { class: 'note', id: 'pstage', text: '' });
+  const fill = () => { sel.replaceChildren(); const outs = S.midi ? LF.midi.list(S.midi).outputs : []; if (!outs.length) sel.append(el('option', { value: '', text: S.midi ? 'no MIDI output found' : 'press CONNECT' })); for (const o of outs) sel.append(el('option', { value: o.id, text: o.name })); };
+  const setP = (f, t) => { const e = $('#pprog'); if (e) e.style.width = f * 100 + '%'; const s = $('#pstage'); if (s) s.textContent = t; };
+  const connect = async () => { try { S.midi = await LF.midi.open(); S.midi.onstatechange = fill; fill(); } catch (e) { toast(e.message); } };
+  let up = null, busy = false;
+  const link = () => { const out = S.midi && [...S.midi.outputs.values()].find(o => o.id === sel.value); if (!out) throw new Error('press CONNECT and pick the FM-1 output first'); const inp = LF.midi.matchInput(S.midi, out); if (!inp) throw new Error('no MIDI input of the FM-1 found (the FM-1 has to answer)'); return new LF.midi.Link(out, inp); };
+  const backup = async () => {
+    if (busy) return; busy = true; let l = null; try {
+      l = link(); up = new LF.proto.Uploader(l, { pacingMs: 0 });
+      const pack = await up.readPack((s, t, g) => setP(0.85 * s / t, g + ' ' + Math.round(100 * s / t) + '%')), tail = await up.readTail((s, t, g) => setP(0.85 + 0.15 * s / t, g));
+      const file = LF.proto.projectBuild(pack, tail), d = new Date(), stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + '-' + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
+      const a = el('a', { href: URL.createObjectURL(new Blob([file], { type: 'application/octet-stream' })), download: 'CHOPBOX-project-' + stamp + '.chopbox' }); document.body.append(a); a.click(); a.remove();
+      setP(1, 'saved ' + kb(file.length) + ' (the file is in your Downloads folder)'); toast('project saved to your computer');
+    } catch (e) { setP(0, 'failed: ' + e.message); toast(e.message); } if (l) l.close(); busy = false;
+  };
+  const restoreFile = async f => {
+    if (busy || !f) return; busy = true; let l = null; try {
+      const proj = LF.proto.projectParse(new Uint8Array(await f.arrayBuffer())); l = link(); up = new LF.proto.Uploader(l);
+      await up.send(proj.pack, (s, t, g) => setP(0.9 * (t ? s / t : 0), g + ' ' + s + '/' + t)); await up.writeTail(proj.tail, (s, t, g) => setP(0.9 + 0.1 * s / t, g));
+      setP(1, 'restored: the FM-1 now has this project'); toast('project restored to the FM-1');
+    } catch (e) { setP(0, 'failed: ' + e.message); toast(e.message); } if (l) l.close(); busy = false;
+  };
+  const file = el('input', { type: 'file', accept: '.chopbox', hidden: true, id: 'proj-input', onchange: e => { const f = e.target.files[0]; e.target.value = ''; restoreFile(f); } });
+  box.append(el('h2', { text: 'Project backup' }),
+    el('p', { class: 'note', text: 'BACKUP saves everything that is on the FM-1 to one .chopbox file on this computer: the sounds (including takes you added), the chops, every pattern and the song arrangement. RESTORE puts such a file back, replacing what is on the FM-1. Press SAVE on the FM-1 first (SAVE page, KNOB1 right) so your latest patterns are included, and add a recorded take to the pack (REC IN, SELECT right) if you want to keep it.' }),
+    el('div', { class: 'row' }, el('button', { class: 'btn', id: 'proj-connect', text: 'CONNECT', onclick: connect }), sel, el('button', { class: 'btn primary', id: 'proj-backup', text: 'BACKUP FROM FM-1', onclick: backup }),
+      el('button', { class: 'btn', id: 'proj-restore', text: 'RESTORE TO FM-1', onclick: () => file.click() }), el('button', { class: 'btn', text: 'CANCEL', onclick: () => up && (up.aborted = true) }), file), prog, st);
+  fill(); return box;
 }
 
 /* ------------------------------------------------------------------ start */

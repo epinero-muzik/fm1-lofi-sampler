@@ -195,6 +195,17 @@ int main(int argc, char **argv) {
         CHECK(le_bank_muted(1) == 1 && bank == 1 && !le_bank_muted(2), "one button held, then the other: zone 2 muted, zone stays 2 (bank %u, muted z2 %u z3 %u)", bank, le_bank_muted(1), le_bank_muted(2));
         { struct le_seq_status ms; le_seq_status_get(&ms); le_seq_status_get(&ms); }
         le_set_bank_muted(1, 0); set_bank(0); tick(3); }
+      /* project backup and restore over the upload protocol: pack + saved patterns, song and settings */
+      { static uint8_t bk_pack[600000], bk_tail[8192]; uint32_t bsz = 0; struct le_seq_status bs; press_btn(8); tick(3); le_seq_stop(); tick(3); le_seq_clear(); tick(3);
+        le_seq_select(0); tick(3); le_seq_add_note(0, 96); tick(3); le_seq_add_note(1, 192); tick(3); le_seq_add_note(2, 288); tick(3); le_song_append(0, 2); le_song_append(0, 1); tick(3);
+        le_seq_status_get(&bs); unsigned ev0 = bs.events, sl0 = le_song_len(); CHECK(ev0 >= 3 && sl0 == 2, "a pattern and a song to back up (%u events, song %u)", ev0, sl0);
+        CHECK(tail_save() == 0, "saved patterns, song and settings in the tail");
+        int rr1 = lf_read_pack(&s, bk_pack, &bsz, sizeof bk_pack); CHECK(rr1 == 0 && bsz == dev.pack_size && !memcmp(bk_pack, flash + 2 * 4096, bsz), "BACKUP: the pack read back over the protocol is the flash pack (rc %d, %u bytes)", rr1, bsz);
+        int rr2 = lf_read_tail(&s, bk_tail); CHECK(rr2 == 0 && !memcmp(bk_tail, flash + (FLASH_BYTES / 4096 - 2) * 4096, 8192), "BACKUP: the saved-state area read back (rc %d)", rr2);
+        le_seq_clear(); tick(3); le_song_clear(); tick(3); CHECK(tail_save() == 0, "patterns and song wiped, saved empty"); le_seq_status_get(&bs); CHECK(bs.events == 0 && le_song_len() == 0, "nothing left on the device");
+        int rr3 = lf_send_pack(&s, bk_pack, bsz); ms += 3000; tick(60); CHECK(rr3 == 0 && dev.state == LF_PACK, "RESTORE: the pack goes back (rc %d)", rr3);
+        int rr4 = lf_write_tail(&s, bk_tail); tick(5); le_seq_status_get(&bs); CHECK(rr4 == 0 && bs.events == ev0 && le_song_len() == sl0, "RESTORE: patterns and song are back (rc %d, %u events, song %u)", rr4, bs.events, le_song_len());
+        CHECK(!memcmp(bk_tail, flash + (FLASH_BYTES / 4096 - 2) * 4096, 8192), "RESTORE: the saved-state area is byte for byte the backup"); }
       le_seq_set_click_vol(6); tick(3); }
     /* SAVE + reboot */
     press_btn(9); turn(2, 1); tick(80); shot("save"); CHECK(!unsaved, "SAVE page: SAVE wrote the flash");
