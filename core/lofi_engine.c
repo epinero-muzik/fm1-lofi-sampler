@@ -43,7 +43,7 @@ typedef struct { int32_t low, band; } svf_t;
 static struct {
     volatile uint8_t bound, scale, scale_root; const uint8_t *pack; uint32_t bytes; lfp_info_t info;
     event_t ev[64]; volatile uint8_t ev_w, ev_r;
-    volatile int32_t speed_q16, bend_q16, level_q8; uint8_t bgain[8]; int speed_steps; volatile uint16_t punch;
+    volatile int32_t speed_q16, bend_q16, level_q8; uint8_t bgain[8], bmute; int speed_steps; volatile uint16_t punch;
     voice_t v[LE_VOICES]; uint32_t age; int32_t last_pitch[LFP_SLOTS]; uint32_t last_valid; uint32_t zone_mask;
     le_zone_t zone[LFP_SLOTS]; uint8_t fx[FX_COUNT][4]; le_arp_t arp;
     int32_t punch_speed_q16; uint32_t mclk_acc, mclk;
@@ -91,6 +91,8 @@ void le_set_bend(int x100) { g.bend_q16 = (int32_t)exp2_q16(x100 * 4 / 100); }  
 void le_set_level(unsigned l) { if (l > 127) l = 127; g.level_q8 = (int32_t)l * 2; }
 unsigned le_get_level(void) { return (unsigned)g.level_q8 / 2; }
 unsigned le_bank_gain(unsigned bank) { return bank < 8 ? g.bgain[bank] : 100; }                  /* the volume of a whole zone (OCT bank): 100 = unity, on top of each key's own volume */
+unsigned le_bank_muted(unsigned bank) { return bank < 8 ? (unsigned)(g.bmute >> bank & 1) : 0; }       /* a muted zone (OCT bank) is silent, from the keys and from the sequencer; not saved, every power-on starts with all zones on */
+void le_set_bank_muted(unsigned bank, unsigned on) { if (bank < 8) g.bmute = (uint8_t)(on ? g.bmute | 1u << bank : g.bmute & ~(1u << bank)); }
 void le_set_bank_gain(unsigned bank, unsigned v) { if (bank < 8) g.bgain[bank] = (uint8_t)(v > 127 ? 127 : v); }
 le_zone_t *le_zone(unsigned slot) { return &g.zone[slot < LFP_SLOTS ? slot : 0]; }
 uint8_t *le_fx_params(unsigned fx) { return g.fx[fx < FX_COUNT ? fx : 0]; }
@@ -836,7 +838,7 @@ static FM1_AUDIO_CODE void render_voice(voice_t *v, unsigned frames, int32_t *ou
     int64_t r = ((int64_t)exp2_q8(pitch) * live) >> 16;
     if (r < 4096) r = 4096; if (r > 524288) r = 524288;                       /* 1/16x .. 8x of the stored 16 kHz: a melodic zone of 27 keys reaches three octaves above its first key */
     uint64_t step = ((uint64_t)r * LE_SRC_RATE << 16) / LE_OUT_RATE;          /* Q32 source samples per output frame: r * 16000/44100 (exact: no drift) */
-    int32_t tg = (int32_t)((int64_t)v->vel * g.level_q8 * z->vol / 100 * g.bgain[(g.info.slot[v->slot].lo / 32) & 7] / 100);
+    int32_t tg = (int32_t)((int64_t)v->vel * g.level_q8 * z->vol / 100 * ((g.bmute >> ((g.info.slot[v->slot].lo / 32) & 7)) & 1 ? 0 : g.bgain[(g.info.slot[v->slot].lo / 32) & 7]) / 100);
     const int32_t s0 = z->send[0], s1 = z->send[1], s2 = z->send[2], s3 = z->send[3];
     for (unsigned f = 0; f < frames; f++) {
         int32_t s;

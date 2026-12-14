@@ -507,7 +507,7 @@ static const char *const state_name[5] = {"STOP", "COUNT", "PLAY", "REC", "FREE"
 static void draw_header(int force)
 {
     struct le_seq_status st; le_seq_status_get(&st); const lfp_info_t *in = le_info(); char b[24]; unsigned n;
-    uint32_t key = (uint32_t)st.state | (uint32_t)st.pattern << 3 | (uint32_t)st.bpm << 8 | (uint32_t)page << 20 | (uint32_t)unsaved << 25 | (uint32_t)bank << 26;
+    uint32_t key = (uint32_t)st.state | (uint32_t)st.pattern << 3 | (uint32_t)st.bpm << 8 | (uint32_t)page << 20 | (uint32_t)unsaved << 25 | (uint32_t)bank << 26 | (uint32_t)le_bank_muted(bank) << 29;
     if (!force && hdr_key_valid && key == hdr_key) return;
     hdr_key = key; hdr_key_valid = 1;
     gfx_fill(0, 0, 240, 26, COL_BAR); draw_text(6, 5, 2, page_name[page], COL_ACC, COL_BAR);
@@ -515,6 +515,7 @@ static void draw_header(int force)
     n = 0; b[n++] = (char)('A' + st.pattern); b[n++] = ' '; n += (unsigned)fmt_int(b + n, st.bpm); b[n] = 0; draw_text(160, 5, 1, b, COL_DIM, COL_BAR);
     draw_text(160, 15, 1, state_name[st.state > 4 ? 0 : st.state], st.state == LS_REC || st.state == LS_FREE ? 0xf800 : (st.state ? COL_OK : COL_DIM), COL_BAR);
     n = 0; b[n++] = 'Z'; n += (unsigned)fmt_int(b + n, bank + 1); b[n] = 0; draw_text(208, 15, 1, b, COL_FG, COL_BAR);
+    if (le_bank_muted(bank)) draw_text(196, 5, 1, "MUTE", 0xf800, COL_BAR);
     if (unsaved) draw_text(226, 5, 1, "*", COL_ACC, COL_BAR);
 }
 static int wave_peak(void) { int pk = 2; for (unsigned c = 0; c < 220; ++c) { if (wmax[c] > pk) pk = wmax[c]; if (-wmin[c] > pk) pk = -wmin[c]; } return pk; }      /* the loudest peak of the whole sample fills the height */
@@ -607,7 +608,7 @@ static void ge_draw(const struct le_seq_status *st, int c0, int c1, int playhead
         if (!len) len = seq_note_len(ev, cnt, i, L);
         unsigned t1 = t0 + len; if (t1 > L) { wrap = t1 - L; t1 = L; }
         int x0 = 10 + (int)((uint64_t)t0 * 220 / L), x1 = 10 + (int)((uint64_t)t1 * 220 / L); if (x1 > 230) x1 = 230; if (x1 - x0 > 3) --x1; if (x1 <= x0) x1 = x0 + 2;
-        int ry = 31 + (26 - (int)(ev[i].note & 31)) * RH; uint16_t col = zo >= 0 ? zone_col[zo % 12] : COL_FG; shown++;
+        int ry = 31 + (26 - (int)(ev[i].note & 31)) * RH; uint16_t col = le_bank_muted(ev[i].note >> 5) ? COL_DIM : zo >= 0 ? zone_col[zo % 12] : COL_FG; shown++;
         seq_cfill(x0, ry, x1 - x0, RH - 1, col, c0, c1); seq_cfill(x0, ry, 1, RH - 1, 0xffff, c0, c1);
         if (wrap) { int xw = 10 + (int)((uint64_t)wrap * 220 / L); if (xw < 12) xw = 12; seq_cfill(10, ry, xw - 10, RH - 1, col, c0, c1); } }
     { int cx = 10 + (int)((uint64_t)ge_tick * 220 / L), cw = (int)((uint64_t)stp * 220 / L); if (cw < 4) cw = 4; if (cx + cw > 231) cw = 231 - cx; int ry = 31 + kr * RH;
@@ -638,7 +639,7 @@ static void seq_draw(int c0, int c1, int playhead)
         int x0 = 10 + (int)((uint64_t)t0 * 220 / L), x1 = 10 + (int)((uint64_t)t1 * 220 / L); if (x1 > 230) x1 = 230;
         if (x1 - x0 > 3) --x1;                          /* a gap before the next note of the same pitch: repeated notes stay separate bars */
         if (x1 <= x0) x1 = x0 + 2;
-        unsigned row = nd > 25 ? (nd - 1 - rank[ev[i].note]) * 24 / (nd - 1) : nd - 1 - rank[ev[i].note]; int z = zone_of_note(in, ev[i].note); uint16_t col = z >= 0 ? zone_col[z % 12] : COL_FG; int ry = 31 + (int)row * (int)rh, rhh = rh > 2 ? (int)rh - 1 : (int)rh;
+        unsigned row = nd > 25 ? (nd - 1 - rank[ev[i].note]) * 24 / (nd - 1) : nd - 1 - rank[ev[i].note]; int z = zone_of_note(in, ev[i].note); uint16_t col = le_bank_muted(ev[i].note >> 5) ? COL_DIM : z >= 0 ? zone_col[z % 12] : COL_FG; int ry = 31 + (int)row * (int)rh, rhh = rh > 2 ? (int)rh - 1 : (int)rh;
         seq_cfill(x0, ry, x1 - x0, rhh, col, c0, c1);
         seq_cfill(x0, ry, 1, rhh, 0xffff, c0, c1);      /* the start of a note is a white tick */
         if (wrap) { int xw = 10 + (int)((uint64_t)wrap * 220 / L); if (xw < 12) xw = 12; seq_cfill(10, ry, xw - 10, rhh, col, c0, c1); } }       /* a note held over the loop point continues at the start */
@@ -927,8 +928,13 @@ void groove_screen_control(void)
         if (p == PG_SEQ) np = page == PG_SEQ ? PG_GRID : page == PG_GRID ? PG_HOME : PG_SEQ;     /* the SEQ button: the roll, again = GRID EDIT, again = HOME */
         if ((np == PG_REC || np == PG_SEQ || np == PG_GRID || np == PG_SONG) && !le_info()) { if (!le_bind(empty_pack, LFP_HEADER_BYTES)) tail_load(); }      /* no pack yet: an empty one, so a take can be recorded without a phone */
         page = np; dirty |= 3; hdr_key_valid = 0; gfx_reset(); }
-    if (pressed >> BTN_OCT_DOWN & 1U) { set_bank((int)bank - 1); dirty |= 3; wave_slot = -1; }
-    if (pressed >> BTN_OCT_UP & 1U) { set_bank((int)bank + 1); dirty |= 3; wave_slot = -1; }
+    {   /* OCT- and OCT+ together = mute / unmute the zone on show (for stems: play the arrangement with zones taken out). The first button of the pair has already moved the zone: put it back */
+        static int oct_before = -1; unsigned dn = pressed >> BTN_OCT_DOWN & 1U, up = pressed >> BTN_OCT_UP & 1U; int both = (c.buttons >> BTN_OCT_DOWN & 1U) && (c.buttons >> BTN_OCT_UP & 1U);
+        if (both && (dn || up)) {
+            if (!(dn && up) && oct_before >= 0) set_bank(oct_before);
+            oct_before = -1; unsigned m = !le_bank_muted(bank); le_set_bank_muted(bank, m);
+            static char mm[24]; unsigned mn = put(mm, 0, "ZONE "); mn += (unsigned)fmt_int(mm + mn, (int)bank + 1); mn = put(mm, mn, m ? " MUTED" : " ON"); mm[mn] = 0; say(mm, now); dirty |= 3; wave_slot = -1; }
+        else { if (dn || up) oct_before = (int)bank; if (dn) { set_bank((int)bank - 1); dirty |= 3; wave_slot = -1; } if (up) { set_bank((int)bank + 1); dirty |= 3; wave_slot = -1; } } }
     struct le_seq_status st; le_seq_status_get(&st);
     if (pressed >> BTN_PLAY & 1U) { if (st.state == LS_REC || st.state == LS_COUNTIN || st.state == LS_FREE) le_seq_rec(0); else if (st.state == LS_STOP) le_seq_play(); else le_seq_stop(); }     /* recording on: stop recording, keep playing */
     if (pressed >> BTN_REC & 1U && page == PG_REC) { if (le_rec_state()) rec_stop(now); else rec_start(now); }       /* on REC IN the REC button records the input */

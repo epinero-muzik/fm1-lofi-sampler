@@ -181,6 +181,20 @@ int main(int argc, char **argv) {
         le_seq_play(); tick(40); le_seq_status_get(&gs); CHECK(gs.state == LS_PLAY, "the edited pattern plays"); le_seq_stop(); tick(5);
         turn(0, -1); tick(10); turn(0, 1); tick(5);
         press_btn(11); tick(3); CHECK(page == PG_HOME, "SEQ again leaves GRID EDIT"); set_bank(0); }
+      /* zone mute: OCT- and OCT+ together */
+      { int32_t blk[256]; long e1 = 0, e2 = 0, e3 = 0; press_btn(8); tick(3); set_bank(0);
+        le_note_on(0, 100); for (int i = 0; i < 6; i++) le_render(blk, 128); for (int i = 0; i < 6; i++) { le_render(blk, 128); for (int j = 0; j < 256; j++) e1 += blk[j] < 0 ? -blk[j] : blk[j]; } le_note_off(0); tick(10);
+        ctl.buttons |= (1u << 0) | (1u << 1); tick(2); ctl.buttons &= ~((1u << 0) | (1u << 1)); tick(3);
+        CHECK(le_bank_muted(0) == 1 && bank == 0, "OCT- and OCT+ together mute zone 1 (muted %u, bank %u)", le_bank_muted(0), bank); tick(12); shot_now("zone_muted");
+        le_note_on(0, 100); for (int i = 0; i < 6; i++) le_render(blk, 128); for (int i = 0; i < 6; i++) { le_render(blk, 128); for (int j = 0; j < 256; j++) e2 += blk[j] < 0 ? -blk[j] : blk[j]; } le_note_off(0); tick(10);
+        CHECK(e1 > 1000 && e2 * 50 < e1, "a muted zone is silent (sound %ld, muted %ld)", e1, e2);
+        ctl.buttons |= (1u << 0) | (1u << 1); tick(2); ctl.buttons &= ~((1u << 0) | (1u << 1)); tick(3); CHECK(le_bank_muted(0) == 0, "together again: the zone is back");
+        le_note_on(0, 100); for (int i = 0; i < 6; i++) le_render(blk, 128); for (int i = 0; i < 6; i++) { le_render(blk, 128); for (int j = 0; j < 256; j++) e3 += blk[j] < 0 ? -blk[j] : blk[j]; } le_note_off(0); tick(10);
+        CHECK(e3 * 2 > e1, "and it sounds again (%ld vs %ld)", e3, e1);
+        set_bank(1); ctl.buttons |= 1u << 1; tick(2); CHECK(bank == 1 || bank == 2, "first of the pair moves the zone"); ctl.buttons |= 1u << 0; tick(2); ctl.buttons = 0; tick(3);
+        CHECK(le_bank_muted(1) == 1 && bank == 1 && !le_bank_muted(2), "one button held, then the other: zone 2 muted, zone stays 2 (bank %u, muted z2 %u z3 %u)", bank, le_bank_muted(1), le_bank_muted(2));
+        { struct le_seq_status ms; le_seq_status_get(&ms); le_seq_status_get(&ms); }
+        le_set_bank_muted(1, 0); set_bank(0); tick(3); }
       le_seq_set_click_vol(6); tick(3); }
     /* SAVE + reboot */
     press_btn(9); turn(2, 1); tick(80); shot("save"); CHECK(!unsaved, "SAVE page: SAVE wrote the flash");
