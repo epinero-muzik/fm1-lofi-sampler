@@ -310,7 +310,7 @@ static FM1_AUDIO_CODE int32_t hermite(int32_t y0, int32_t y1, int32_t y2, int32_
     return (int32_t)(r + y1);
 }
 /* ---------------- sequencer (runs in the audio interrupt, block accurate) ---------------- */
-enum { SC_PLAY = EV_SEQ, SC_STOP, SC_REC, SC_CLEAR, SC_UNDO, SC_SELECT, SC_BARS, SC_BPM, SC_QUANT, SC_METRO, SC_CLEARALL, SC_COPY, SC_BEATS, SC_FREEMODE, SC_REDO, SC_CLEARZONE, SC_CLICKVOL };
+enum { SC_PLAY = EV_SEQ, SC_STOP, SC_REC, SC_CLEAR, SC_UNDO, SC_SELECT, SC_BARS, SC_BPM, SC_QUANT, SC_METRO, SC_CLEARALL, SC_COPY, SC_BEATS, SC_FREEMODE, SC_REDO, SC_CLEARZONE, SC_CLICKVOL, SC_DELNOTE, SC_ADDNOTE };
 static FM1_AUDIO_CODE unsigned grid(void) { static FM1_AUDIO_DATA const uint8_t g_[4] = {1, 48, 24, 12}; return g_[q.quant & 3]; }
 static FM1_AUDIO_CODE void seq_calc(void)      /* in RAM: the song chain calls it from the audio interrupt at every pattern wrap, also while the flash is being written */
 {
@@ -415,6 +415,22 @@ static FM1_AUDIO_CODE void seq_cmd(const event_t *e)
         sev_t *s = q.ev[p]; q.undo_d[p] = 0;
         for (unsigned i = 0; i < c; i++) if ((s[i].note >> 5) != bk) { sev_t t = s[i]; if (i > w) memmove(&s[w + 1], &s[w], (i - w) * sizeof t); s[w++] = t; }      /* stable: the notes of other zones first, the cleared ones just behind them */
         if (w < c) { q.undo_n[p][0] = (uint8_t)(c - w); q.undo_d[p] = 1; q.undo_zc[p] = 1; q.count[p] = (uint16_t)w; memset(q.open_, 0, sizeof q.open_); seq_release_all(); } } break;
+    case SC_DELNOTE: { unsigned p = q.pattern, c = q.count[p], L = q.loop_ticks ? q.loop_ticks : 384, note = e->slot, tk = (unsigned)e->key | (unsigned)e->vel << 8; if (q.state == LS_REC || q.state == LS_COUNTIN || q.state == LS_FREE) break;
+        sev_t *s = q.ev[p]; int oi = -1, fi = -1; unsigned best = ~0u, nxt = ~0u;
+        for (unsigned i = 0; i < c; i++) if (s[i].on && s[i].note == note && s[i].tick == tk) { oi = (int)i; break; }
+        if (oi < 0) break;
+        for (unsigned i = 0; i < c; i++) if ((int)i != oi && s[i].note == note) { unsigned dd = (s[i].tick + L - tk) % L; if (!dd) dd = L; if (s[i].on) { if (dd < nxt) nxt = dd; } else if (dd < best) { best = dd; fi = (int)i; } }
+        if (fi >= 0 && best > nxt) fi = -1;      /* the release belongs to a later note of the same key: this one has none (a drum hit) */
+        unsigned w = 0;
+        for (unsigned i = 0; i < c; i++) if ((int)i != oi && (int)i != fi) { sev_t t = s[i]; if (i > w) memmove(&s[w + 1], &s[w], (i - w) * sizeof t); s[w++] = t; }      /* stable: the others first, the removed note just behind them so undo can bring it back */
+        q.undo_n[p][0] = (uint8_t)(c - w); q.undo_d[p] = 1; q.undo_zc[p] = 1; q.count[p] = (uint16_t)w; memset(q.open_, 0, sizeof q.open_); seq_release_all(); } break;
+    case SC_ADDNOTE: { unsigned p = q.pattern, c = q.count[p], L = q.loop_ticks ? q.loop_ticks : 384, note = e->slot, tk = (unsigned)e->key | (unsigned)e->vel << 8; if (q.state == LS_REC || q.state == LS_COUNTIN || q.state == LS_FREE || tk >= L) break;
+        int sl = le_slot_for_note(note); if (sl < 0) break; int os = (g.info.slot[sl].flags & 4) != 0; unsigned need = os ? 1 : 2; if (c + need > LS_MAX_EVENTS) break;
+        sev_t *s = q.ev[p]; unsigned dup = 0; for (unsigned i = 0; i < c; i++) if (s[i].on && s[i].note == note && s[i].tick == tk) dup = 1; if (dup) break;
+        q.pass_id++; q.undo_d[p] = 0; q.undo_zc[p] = 0;
+        s[c].tick = (uint16_t)tk; s[c].note = (uint8_t)note; s[c].vel = 100; s[c].on = 1; s[c].fresh = 0; s[c].pass = q.pass_id; s[c].pad = 0;
+        if (!os) { unsigned len = grid() < 24 ? 24 : grid(); s[c + 1].tick = (uint16_t)((tk + len) % L); s[c + 1].note = (uint8_t)note; s[c + 1].vel = 0; s[c + 1].on = 0; s[c + 1].fresh = 0; s[c + 1].pass = q.pass_id; s[c + 1].pad = 0; }
+        q.count[p] = (uint16_t)(c + need); } break;
     case SC_REDO: { unsigned p = q.pattern; if (q.state == LS_REC || q.state == LS_COUNTIN || q.state == LS_FREE || !q.undo_d[p] || (q.undo_zc[p] && q.undo_d[p] == 1)) break;
         q.count[p] = (uint16_t)(q.count[p] + q.undo_n[p][--q.undo_d[p]]); seq_release_all(); } break;
     case SC_SELECT: if (e->key < LS_PATTERNS && q.state != LS_FREE) { int was = q.state; q.song_run = 0; seq_close_open(); if (was != LS_STOP) { seq_release_all(); if (was == LS_COUNTIN) q.state = LS_PLAY; } q.pattern = e->key; seq_calc(); if (was != LS_STOP) q.tick = q.abs % q.loop_ticks; } break;   /* keep the position on the shared clock */
@@ -507,6 +523,9 @@ unsigned le_seq_undo_steps(void)     /* how many passes of the selected pattern 
 { unsigned p = q.pattern, c = q.count[p], n = 0, room = LS_UNDO_MAX - q.undo_d[p]; const sev_t *s = q.ev[p]; if (q.undo_zc[p] && q.undo_d[p] == 1) return 1;
   while (c && n < room) { uint8_t ps = s[c - 1].pass; while (c && s[c - 1].pass == ps) c--; n++; } return n; }
 unsigned le_seq_redo_steps(void) { return q.undo_zc[q.pattern] && q.undo_d[q.pattern] == 1 ? 0 : q.undo_d[q.pattern]; }
+static void seq_ev3(unsigned type, unsigned note, unsigned tick) { event_t e = {(uint8_t)type, (uint8_t)note, (uint8_t)tick, (uint8_t)(tick >> 8), 0}; ev_push(&e); }
+void le_seq_del_note(unsigned note, unsigned tick) { seq_ev3(SC_DELNOTE, note, tick); }       /* drop the note that starts at this tick (and its release); undo brings it back */
+void le_seq_add_note(unsigned note, unsigned tick) { seq_ev3(SC_ADDNOTE, note, tick); }       /* put a note (one grid step long unless it is a drum hit) at this tick of the selected pattern */
 void le_seq_clear_zone(unsigned bank) { seq_ev(SC_CLEARZONE, (uint8_t)bank, 0); }       /* drop the notes of one zone (OCT bank) from the selected pattern; undo brings them back */
 unsigned le_seq_zone_notes(unsigned bank) { unsigned p = q.pattern, n = 0; for (unsigned i = 0; i < q.count[p]; i++) n += q.ev[p][i].on && (q.ev[p][i].note >> 5) == bank; return n; }
 void le_seq_select(unsigned p) { seq_ev(SC_SELECT, p, 0); }

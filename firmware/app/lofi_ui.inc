@@ -144,9 +144,9 @@ static uint32_t upload_seen; static uint8_t upload_active;
 
 /* ---- state --------------------------------------------------------------------------------------------------------- */
 static const uint8_t empty_pack[LFP_HEADER_BYTES] = { 0x4c, 0x46, 0x50, 0x31, 1, 0, 0, 0, 'E', 'M', 'P', 'T', 'Y' };      /* LFP1, version 1, no slots */
-enum { PG_HOME, PG_FX, PG_SEL, PG_ENV, PG_LFO, PG_EDIT, PG_GLO, PG_SAVE, PG_ARP, PG_SEQ, PG_SONG, PG_REC, PG_SET, PG_COUNT };
-static const uint8_t page_btn[PG_COUNT] = {8, 2, 3, 4, 5, 6, 7, 9, 10, 11, 9, 9, 9};      /* panel buttons: HOME FX SEL ENV LFO EDIT GLO SAVE ARP SEQ; SONG and REC IN share SAVE (once = SAVE, twice = SONG, three times = REC IN, four = SETUP, five = HOME) */
-static const char *const page_name[PG_COUNT] = {"HOME", "FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "SAVE", "ARP", "SEQ", "SONG", "REC IN", "SETUP"};
+enum { PG_HOME, PG_FX, PG_SEL, PG_ENV, PG_LFO, PG_EDIT, PG_GLO, PG_SAVE, PG_ARP, PG_SEQ, PG_SONG, PG_REC, PG_SET, PG_GRID, PG_COUNT };
+static const uint8_t page_btn[PG_COUNT] = {8, 2, 3, 4, 5, 6, 7, 9, 10, 11, 9, 9, 9, 11};      /* panel buttons: HOME FX SEL ENV LFO EDIT GLO SAVE ARP SEQ; SONG and REC IN share SAVE (once = SAVE, twice = SONG, three times = REC IN, four = SETUP, five = HOME) */
+static const char *const page_name[PG_COUNT] = {"HOME", "FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "SAVE", "ARP", "SEQ", "SONG", "REC IN", "SETUP", "GRID"};
 static const char *const fx_name[FX_COUNT] = {"REVERB", "DELAY", "CRUSH", "FILTER"};
 static const char *const punch_name[PN_COUNT] = {"REV", "DLY", "CRU", "DWN", "LPF", "HPF", "ST8", "S16", "STU", "HLF", "DBL", "STP"};
 static const char *const note_nm[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
@@ -174,6 +174,14 @@ static void rec_start(uint32_t now); static void rec_stop(uint32_t now);
 static int chop_on(void) { return le_chop_slot() == az && le_chop_count() > 0; }
 static unsigned chop_idx(void) { unsigned c = le_chop_count(); return c && chop_sel >= c ? c - 1 : chop_sel; }
 static void say(const char *t, uint32_t now) { msg_text = t; msg_until = now + 1800U; dirty |= 2; }
+static uint16_t ge_tick; static uint8_t ge_key;                  /* GRID EDIT cursor: a tick of the loop and a key (0..26) of the zone (OCT bank) on show */
+static unsigned ge_step(unsigned quant) { static const uint8_t cs[4] = {12, 48, 24, 12}; return cs[quant & 3]; }       /* one cursor step = the quantize grid (12 ticks when quantize is off) */
+static int ge_note_here(const struct le_seq_status *st)         /* is there a note starting at the cursor? */
+{
+    struct le_seq_event ev[LS_MAX_EVENTS]; unsigned cnt = le_seq_events(st->pattern, ev, LS_MAX_EVENTS), nt = (unsigned)bank * 32U + ge_key;
+    for (unsigned i = 0; i < cnt; ++i) if (ev[i].on && ev[i].note == nt && ev[i].tick == ge_tick) return 1;
+    return 0;
+}
 
 /* ---- persistence: the last two sectors of the partition keep the loops and the settings of the pack: 'LFPS', pack crc, lengths, crc, payload ---- */
 static uint8_t tail_buf[2 * LF_SECTOR];
@@ -374,13 +382,15 @@ static void page_tiles(unsigned pg, tile_t t[4])
         if (len) { n = (unsigned)fmt_int(b, (int)(song_sel < len ? song_sel : len - 1) + 1); b[n++] = '/'; n += (unsigned)fmt_int(b + n, (int)len); b[n] = 0; tile(&t[1], "STEP", b, -1); b[0] = (char)('A' + sp); b[1] = 0; tile(&t[2], "PATTERN", b, -1); tile_int(&t[3], "REPEAT", (int)sr, 1, 16); }
         else { tile(&t[1], "STEP", "EMPTY", -1); tile(&t[2], "PATTERN", "-", -1); tile(&t[3], "REPEAT", "-", -1); }
         break; }
+    case PG_GRID: { unsigned L = st.loop_ticks ? st.loop_ticks : 384, stp = ge_step(st.quant), bt = ge_tick / LS_TICKS_BEAT; n = (unsigned)fmt_int(b, (int)(bt / st.beats) + 1); b[n++] = '.'; n += (unsigned)fmt_int(b + n, (int)(bt % st.beats) + 1); b[n++] = '.'; n += (unsigned)fmt_int(b + n, (int)((ge_tick % LS_TICKS_BEAT) / stp) + 1); b[n] = 0; (void)L; tile(&t[0], "CURSOR", b, -1);
+        n = (unsigned)fmt_int(b, (int)ge_key + 1); b[n] = 0; tile(&t[1], "KEY", b, -1); n = (unsigned)fmt_int(b, (int)bank + 1); b[n] = 0; tile(&t[2], "ZONE", b, -1); tile(&t[3], "SELECT", ge_note_here(&st) ? "<DEL" : "ADD>", -1); break; }
     case PG_SEQ: { tile(&t[0], "QUANT", qn[st.quant & 3], -1); tile_int(&t[1], "BARS", st.bars, 1, 8); tile(&t[2], "METRO", metro[(st.metro ? 1 : 0) | (st.countin ? 2 : 0)], -1); tile(&t[3], "1ST TAKE", st.freemode ? "FREE" : "CLICK", -1); break; }
     }
 }
 static void page_adjust(unsigned pg, unsigned k, int d, uint32_t now)
 {
     struct le_seq_status st; le_seq_status_get(&st); const lfp_info_t *in = le_info(); le_zone_t *z = le_zone((unsigned)az); const lfp_slot_t *sl = in && (unsigned)az < in->n_slots ? &in->slot[az] : 0;
-    int sgn = d > 0 ? 1 : -1; if (d > 2 || d < -2) d *= 2; unsaved = pg != PG_SAVE && pg != PG_SEQ && pg != PG_SONG && pg != PG_REC && pg != PG_SET ? 1 : unsaved;
+    int sgn = d > 0 ? 1 : -1; if (d > 2 || d < -2) d *= 2; unsaved = pg != PG_SAVE && pg != PG_SEQ && pg != PG_SONG && pg != PG_REC && pg != PG_SET && pg != PG_GRID ? 1 : unsaved;
     switch (pg) {
     case PG_HOME: if (k == 0) le_set_speed(le_get_speed() + d * 2); else if (k == 1) le_set_bank_gain(bank, (unsigned)bump((int)le_bank_gain(bank), d, 0, 127)); else if (k == 2) { int m = melodic_slot(); if (m >= 0) { le_zone((unsigned)m)->oct = (int8_t)bump(le_zone((unsigned)m)->oct, sgn, -3, 3); unsaved = 1; } } else set_bank((int)bank + sgn); if (k <= 1) unsaved = 1; break;
     case PG_ENV: { uint8_t *p = k == 0 ? &z->a : k == 1 ? &z->d : k == 2 ? &z->s : &z->r; *p = (uint8_t)bump(*p, d, 0, 127); break; }
@@ -417,6 +427,8 @@ static void page_adjust(unsigned pg, unsigned k, int d, uint32_t now)
         else if (k == 1) song_sel = (uint8_t)bump(song_sel, sgn, 0, len ? (int)len - 1 : 0);
         else if (len && le_song_set(song_sel, (unsigned)(k == 2 ? bump((int)sp, sgn, 0, LS_PATTERNS - 1) : (int)sp), (unsigned)(k == 3 ? bump((int)sr, sgn, 1, 16) : (int)sr)) < 0) say("STOP FIRST", now);
         break; }
+    case PG_GRID: if (k == 0) { unsigned L = st.loop_ticks ? st.loop_ticks : 384, stp = ge_step(st.quant); int ns = (int)(L / stp); if (ns < 1) ns = 1; int tk = ((int)(ge_tick / stp) + d) % ns; if (tk < 0) tk += ns; ge_tick = (uint16_t)(tk * (int)stp); }
+        else if (k == 1) ge_key = (uint8_t)bump(ge_key, sgn, 0, 26); else if (k == 2) { set_bank((int)bank + sgn); wave_slot = -1; } break;
     case PG_SEQ: if (k == 0) le_seq_set_quant((unsigned)bump(st.quant, sgn, 0, 3)); else if (k == 1) { static const uint8_t o[4] = {1, 2, 4, 8}; int i = 0; while (i < 3 && o[i] != st.bars) ++i; le_seq_set_bars(o[bump(i, sgn, 0, 3)]); }
         else if (k == 2) { int m = (st.metro ? 1 : 0) | (st.countin ? 2 : 0); m = bump(m, sgn, 0, 3); le_seq_set_metro(m & 1, m >> 1 & 1); } else le_seq_set_free((unsigned)bump(st.freemode, sgn, 0, 1)); break;
     }
@@ -428,6 +440,11 @@ static void page_select(unsigned pg, int d, uint32_t now)       /* the SELECT kn
     switch (pg) {
     case PG_FX: fx_sel = (uint8_t)bump(fx_sel, sgn, 0, FX_COUNT - 1); break;
     case PG_ARP: { le_arp_t *a = le_arp(); uint8_t on = sgn > 0; if (a->on != on) { a->on = on; if (!on) le_arp_release(); } unsaved = 1; break; }
+    case PG_GRID: { const lfp_info_t *gi = le_info(); int nt = (int)bank * 32 + ge_key;
+        if (st.state == LS_REC || st.state == LS_COUNTIN || st.state == LS_FREE) { say("STOP RECORDING FIRST", now); break; }
+        if (sgn > 0) { if (!gi || zone_of_note(gi, nt) < 0) say("NO SOUND ON THIS KEY", now); else if (ge_note_here(&st)) say("NOTE IS ALREADY HERE", now); else { le_seq_add_note((unsigned)nt, ge_tick); say("NOTE ADDED", now); } }
+        else { if (!ge_note_here(&st)) say("NO NOTE HERE", now); else { le_seq_del_note((unsigned)nt, ge_tick); say("DELETED. ALGORITHM LEFT: UNDO", now); } }
+        dirty |= 3; break; }
     case PG_SEQ: case PG_SAVE: le_seq_select((unsigned)bump(st.pattern, sgn, 0, LS_PATTERNS - 1)); break;
     case PG_GLO: break;
     case PG_REC: if (sgn > 0 && !le_rec_state()) { const lfp_slot_t *ts; const uint8_t *td; uint32_t tb; if (le_rec_take(&ts, &td, &tb)) { say("NO TAKE TO ADD", now); break; }
@@ -578,10 +595,32 @@ static void seq_free_draw(const struct le_seq_status *st)     /* the free first 
     if (!st->armed) { n = (unsigned)fmt_int(b, sec); b[n++] = ' '; b[n++] = 'S'; b[n] = 0; draw_text(20, 78, 3, b, 0xf800, COL_BG); }
     draw_text(8, 124, 1, "REC ENDS THE TAKE  LENGTH SETS BPM", COL_DIM, COL_BG);
 }
+static void ge_draw(const struct le_seq_status *st, int c0, int c1, int playhead)
+{
+    const lfp_info_t *in = le_info(); struct le_seq_event ev[LS_MAX_EVENTS]; unsigned cnt = le_seq_events(st->pattern, ev, LS_MAX_EVENTS); seq_evn = st->events;
+    unsigned L = st->loop_ticks ? st->loop_ticks : 384, stp = ge_step(st->quant); enum { RH = 4, KEYS_ROWS = 27 }; int H = KEYS_ROWS * RH + 2, kr = 26 - (ge_key > 26 ? 26 : ge_key), shown = 0;
+    seq_cfill(10, 31 + kr * RH, 220, RH, COL_BAR, c0, c1);              /* the row of the cursor */
+    for (unsigned bt = 0; bt * LS_TICKS_BEAT < L; ++bt) seq_cfill(10 + (int)((uint64_t)bt * LS_TICKS_BEAT * 220 / L), 30, 1, H, (bt % st->beats) == 0 ? COL_DIM : COL_BAR, c0, c1);
+    for (unsigned i = 0; i < cnt; ++i) if (ev[i].on && (ev[i].note >> 5) == bank && (ev[i].note & 31) < KEYS_ROWS) {
+        unsigned t0 = ev[i].tick % L, len = seq_pair_len(ev, cnt, i, L), wrap = 0; int zo = zone_of_note(in, ev[i].note);
+        if (!len && zo >= 0 && (in->slot[zo].flags & 4)) len = 6;
+        if (!len) len = seq_note_len(ev, cnt, i, L);
+        unsigned t1 = t0 + len; if (t1 > L) { wrap = t1 - L; t1 = L; }
+        int x0 = 10 + (int)((uint64_t)t0 * 220 / L), x1 = 10 + (int)((uint64_t)t1 * 220 / L); if (x1 > 230) x1 = 230; if (x1 - x0 > 3) --x1; if (x1 <= x0) x1 = x0 + 2;
+        int ry = 31 + (26 - (int)(ev[i].note & 31)) * RH; uint16_t col = zo >= 0 ? zone_col[zo % 12] : COL_FG; shown++;
+        seq_cfill(x0, ry, x1 - x0, RH - 1, col, c0, c1); seq_cfill(x0, ry, 1, RH - 1, 0xffff, c0, c1);
+        if (wrap) { int xw = 10 + (int)((uint64_t)wrap * 220 / L); if (xw < 12) xw = 12; seq_cfill(10, ry, xw - 10, RH - 1, col, c0, c1); } }
+    { int cx = 10 + (int)((uint64_t)ge_tick * 220 / L), cw = (int)((uint64_t)stp * 220 / L); if (cw < 4) cw = 4; if (cx + cw > 231) cw = 231 - cx; int ry = 31 + kr * RH;
+      seq_cfill(cx, 30, 1, H, COL_DIM, c0, c1);                                      /* a guide line down the cursor column */
+      seq_cfill(cx, ry - 1, cw, 1, COL_ACC, c0, c1); seq_cfill(cx, ry + RH - 1, cw, 1, COL_ACC, c0, c1); seq_cfill(cx, ry - 1, 1, RH + 1, COL_ACC, c0, c1); seq_cfill(cx + cw - 1, ry - 1, 1, RH + 1, COL_ACC, c0, c1); }
+    if (playhead && st->state) { seq_ph = 10 + (int)((uint64_t)st->tick * 220 / L); seq_cfill(seq_ph, 30, 2, H, 0xffff, c0, c1); } else seq_ph = -1;
+    if (!shown && c0 <= 40 && c1 >= 200) draw_text(24, 76, 1, "NO NOTES IN THIS ZONE YET", COL_DIM, COL_BG);
+}
 static void seq_draw(int c0, int c1, int playhead)
 {
     struct le_seq_status st; le_seq_status_get(&st); const lfp_info_t *in = le_info(); struct le_seq_event ev[LS_MAX_EVENTS];
     if (st.state == LS_FREE) { seq_free_draw(&st); return; }
+    if (page == PG_GRID) { ge_draw(&st, c0, c1, playhead); return; }
     unsigned cnt = le_seq_events(st.pattern, ev, LS_MAX_EVENTS); seq_evn = st.events;
     /* one row per pitch that is really used (sorted): notes of different zones are 32 ids apart, a raw pitch scale squeezed them into the same rows and
      * neighbouring notes ran together into one long bar. Over 25 different pitches several share a row (by rank). */
@@ -645,7 +684,7 @@ static void rec_took(uint32_t now)       /* a take is finished (stopped by hand 
 static void draw_vis(void)
 {
     const lfp_info_t *in = le_info(); char b[32]; unsigned n; le_zone_t *z = le_zone((unsigned)az);
-    if (!in && page != PG_GLO && page != PG_SEQ && page != PG_SONG) {
+    if (!in && page != PG_GLO && page != PG_SEQ && page != PG_GRID && page != PG_SONG) {
         draw_text(8, 60, 2, "NO PACK", COL_FG, COL_BG); draw_text(8, 92, 1, "PRESS SAVE THREE TIMES", COL_ACC, COL_BG); draw_text(8, 106, 1, "TO RECORD FROM USB-C", COL_ACC, COL_BG); return;
     }
     switch (page) {
@@ -693,6 +732,7 @@ static void draw_vis(void)
     case PG_ARP: { le_arp_t *a = le_arp(); draw_text(8, 40, 3, a->on ? "ARP ON" : "ARP OFF", a->on ? COL_OK : COL_DIM, COL_BG); draw_text(8, 76, 1, "SELECT TURNS IT ON AND OFF", COL_DIM, COL_BG); draw_text(8, 92, 1, "HOLD KEYS FOR THE CHORD", COL_DIM, COL_BG);
         for (unsigned i = 0; i < 8; ++i) { unsigned h = 8 + (a->dir == 1 ? 7 - i : a->dir == 2 ? (i < 4 ? i : 7 - i) : i) * 6; gfx_fill(10 + i * 26, 140 - h, 20, h, a->on ? COL_ACC : COL_BAR); } break; }
     case PG_SEQ: seq_draw(0, 240, 1); break;
+    case PG_GRID: seq_draw(0, 240, 1); if (msg_until) draw_text(8, 141, 1, msg_text, COL_ACC, COL_BG); break;
     case PG_SET: draw_text(8, 36, 1, "CLICK AND COUNT-IN LOUDNESS", COL_DIM, COL_BG); draw_text(8, 52, 1, "0 SILENT   6 NORMAL   10 LOUD", COL_DIM, COL_BG); draw_text(8, 68, 1, "SAVE, THEN KNOB1 RIGHT: KEEP IT", COL_DIM, COL_BG); break;
     case PG_REC: { unsigned rs = le_rec_state(); draw_text(8, 34, 3, rs == 2 ? "RECORDING" : rs == 1 ? "ARMED" : "READY", rs == 2 ? 0xf800 : rs == 1 ? COL_ACC : COL_FG, COL_BG);
         draw_text(8, 62, 1, rs == 1 ? "WAITING FOR SOUND ON USB-C" : rs == 2 ? "REC BUTTON OR K3 LEFT: STOP" : "PLAY AUDIO ON YOUR PHONE OVER USB-C", COL_DIM, COL_BG);
@@ -754,6 +794,7 @@ static void key_press(unsigned k, uint32_t now)
                 if (!le_chop_marking()) lazy_finish(le_chop_count(), now);
                 dirty |= 1; break; }
             if (note - (int)in->slot[az].lo < (int)le_chop_count()) { chop_sel = (uint8_t)(note - in->slot[az].lo); uint32_t cs; le_chop_get(chop_sel, &cs, 0); chop_focus = cs; dirty |= 3; } }
+        if (page == PG_GRID && (note & 31) <= 26) { ge_key = (uint8_t)(note & 31); dirty |= 3; }      /* GRID EDIT: a key moves the cursor to its row */
         held_note[k] = (int8_t)note; if (zz >= 0 && zz != az) { az = zz; dirty |= 3; }
         if (le_arp()->on) { le_arp_note_on((unsigned)note, 100); key_act[k] = 2; } else { le_note_on((unsigned)note, 100); key_act[k] = 1; }
         break;
@@ -880,10 +921,11 @@ void groove_screen_control(void)
     if (le_chop_marking()) { if (page == PG_EDIT) lazy_progress(); if (now - lazy_t0 > 300U && le_chop_pos() < 0) lazy_finish((unsigned)le_chop_mark_end(), now); }      /* the zone has played out: the take ends by itself */
     uint32_t pressed = c.buttons & ~prevb; prevb = c.buttons;
     /* the page buttons: each one is a screen of four parameters; the pressed one lights, the others go dark; again = back to HOME */
-    for (unsigned p = 0; p < PG_COUNT; ++p) if (p != PG_SONG && p != PG_REC && p != PG_SET && pressed >> page_btn[p] & 1U) {
+    for (unsigned p = 0; p < PG_COUNT; ++p) if (p != PG_SONG && p != PG_REC && p != PG_SET && p != PG_GRID && pressed >> page_btn[p] & 1U) {
         uint8_t np = (page == p && p != PG_HOME) ? PG_HOME : (uint8_t)p;
         if (p == PG_SAVE) np = page == PG_SAVE ? PG_SONG : page == PG_SONG ? PG_REC : page == PG_REC ? PG_SET : page == PG_SET ? PG_HOME : PG_SAVE;     /* the SAVE button: SAVE, again = SONG, again = REC IN, again = HOME */
-        if ((np == PG_REC || np == PG_SEQ || np == PG_SONG) && !le_info()) { if (!le_bind(empty_pack, LFP_HEADER_BYTES)) tail_load(); }      /* no pack yet: an empty one, so a take can be recorded without a phone */
+        if (p == PG_SEQ) np = page == PG_SEQ ? PG_GRID : page == PG_GRID ? PG_HOME : PG_SEQ;     /* the SEQ button: the roll, again = GRID EDIT, again = HOME */
+        if ((np == PG_REC || np == PG_SEQ || np == PG_GRID || np == PG_SONG) && !le_info()) { if (!le_bind(empty_pack, LFP_HEADER_BYTES)) tail_load(); }      /* no pack yet: an empty one, so a take can be recorded without a phone */
         page = np; dirty |= 3; hdr_key_valid = 0; gfx_reset(); }
     if (pressed >> BTN_OCT_DOWN & 1U) { set_bank((int)bank - 1); dirty |= 3; wave_slot = -1; }
     if (pressed >> BTN_OCT_UP & 1U) { set_bank((int)bank + 1); dirty |= 3; wave_slot = -1; }
@@ -941,7 +983,7 @@ void groove_screen_control(void)
     else if (now - last_draw > 100U) {
         static uint32_t strip_keys = 0xffffffffu; last_draw = now; draw_header(0); leds_refresh(now);
         if ((page == PG_HOME || page == PG_SEL) && le_info() && strip_keys != (down_keys | sounding)) { uint32_t d = strip_keys ^ (down_keys | sounding); strip_keys = down_keys | sounding; for (unsigned k = 0; k < KEYS; ++k) if (strip_keys == 0xffffffffu || (d >> k & 1U)) draw_strip_key(le_info(), 32, k); }
-        if (page == PG_SEQ && gfx_idle()) seq_playhead();
+        if ((page == PG_SEQ || page == PG_GRID) && gfx_idle()) seq_playhead();
     }
     gfx_flush(150);                              /* a bounded amount of drawing per tick: the keys are read again in time */
 }

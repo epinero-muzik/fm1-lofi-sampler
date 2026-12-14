@@ -61,7 +61,7 @@ int main(int argc, char **argv) {
     static const struct { unsigned btn, pg; const char *name; } pages[] = {{2, PG_FX, "fx"}, {3, PG_SEL, "sel"}, {4, PG_ENV, "env"}, {5, PG_LFO, "lfo"}, {6, PG_EDIT, "edit"}, {7, PG_GLO, "glo"}, {9, PG_SAVE, "save"}, {10, PG_ARP, "arp"}, {11, PG_SEQ, "seq"}};
     int alone = 1; for (unsigned i = 0; i < 9; i++) { press_btn(pages[i].btn); if (page != pages[i].pg || !led[pages[i].btn] || led_buttons_on() != 1) alone = 0; }
     CHECK(alone, "each page button selects its page and is the only page LED on");
-    press_btn(11); CHECK(page == PG_HOME && led[8], "pressing the active page button again returns to HOME");
+    press_btn(11); CHECK(page == PG_GRID && led[11], "SEQ again opens GRID EDIT (page %d)", page); press_btn(11); CHECK(page == PG_HOME && led[8], "and once more returns to HOME");
     /* ENV: edit the active zone */
     press_btn(4); turn(2, 20); turn(3, -15); turn(4, -30); turn(5, 10); CHECK(1, "ENV tiles edit A %d D %d S %d R %d", le_zone(0)->a, le_zone(0)->d, le_zone(0)->s, le_zone(0)->r); shot("env");
     /* LFO */
@@ -160,6 +160,27 @@ int main(int argc, char **argv) {
       unsigned v0 = le_seq_get_click_vol(); turn(2, 1); tick(3); CHECK(le_seq_get_click_vol() == v0 + 1 && v0 == 6, "SETUP KNOB1 raises the click volume (%u -> %u)", v0, le_seq_get_click_vol());
       { uint8_t sb[4096]; unsigned n = le_seq_export(sb, sizeof sb); le_seq_set_click_vol(3); tick(3); CHECK(n > 0 && le_seq_import(sb, n) == 0 && le_seq_get_click_vol() == 7, "click volume survives save and load (%u)", le_seq_get_click_vol()); }
       press_btn(9); tick(3); CHECK(page == PG_HOME, "SAVE a fifth time goes HOME (page %d)", page);
+      /* GRID EDIT: cursor, add, delete, undo */
+      { struct le_seq_status gs; press_btn(8); tick(3); le_seq_stop(); tick(3); le_seq_clear(); tick(3); set_bank(0); press_btn(11); tick(3); CHECK(page == PG_SEQ, "SEQ opens the roll"); press_btn(11); tick(3); CHECK(page == PG_GRID && led[11], "SEQ again opens GRID EDIT");
+        le_seq_status_get(&gs); unsigned stp = ge_step(gs.quant); ge_tick = 0; ge_key = 0;
+        for (int i = 0; i < 3; i++) { turn(2, 1); tick(8); } CHECK(ge_tick == 3 * stp, "K1 moves the cursor three steps (%u, step %u)", ge_tick, stp);
+        turn(2, -1); tick(8); CHECK(ge_tick == 2 * stp, "K1 left moves it back (%u)", ge_tick);
+        turn(3, 1); tick(8); CHECK(ge_key == 1, "K2 moves up one key (%u)", ge_key);
+        ctl.keys = 1u << 2; tick(2); ctl.keys = 0; tick(7); CHECK(ge_key == 2, "a key press puts the cursor on its row (%u)", ge_key);
+        le_seq_status_get(&gs); unsigned n0 = gs.events;
+        turn(0, 1); tick(10); le_seq_status_get(&gs); CHECK(gs.events == n0 + 1 && ge_note_here(&gs), "SELECT right adds a drum hit at the cursor (%u -> %u)", n0, gs.events); shot_now("grid_add");
+        turn(0, 1); tick(10); le_seq_status_get(&gs); CHECK(gs.events == n0 + 1, "adding it again does nothing (%u)", gs.events);
+        turn(0, -1); tick(10); le_seq_status_get(&gs); CHECK(gs.events == n0 && !ge_note_here(&gs), "SELECT left deletes it (%u)", gs.events);
+        turn(1, -1); tick(40); le_seq_status_get(&gs); CHECK(gs.events == n0 + 1 && ge_note_here(&gs), "ALGORITHM left: undo brings the deleted hit back (%u)", gs.events);
+        turn(3, 1); turn(3, 1); tick(8); turn(0, 1); tick(10); le_seq_status_get(&gs); CHECK(gs.events == n0 + 2, "another hit on another key (%u)", gs.events);
+        turn(4, 1); tick(8); CHECK(bank == 1, "K3 shows zone 2 (bank %u)", bank); ge_key = 5; ge_tick = 4 * stp; shot_now("grid_zone2_empty");
+        le_seq_status_get(&gs); unsigned n1 = gs.events; turn(0, 1); tick(10); le_seq_status_get(&gs); CHECK(gs.events == n1 + 2 && ge_note_here(&gs), "a bass note is a press and a release (%u -> %u)", n1, gs.events); shot_now("grid_zone2");
+        turn(0, -1); tick(10); le_seq_status_get(&gs); CHECK(gs.events == n1, "deleting it takes both events (%u)", gs.events);
+        turn(1, -1); tick(40); le_seq_status_get(&gs); CHECK(gs.events == n1 + 2, "undo brings both back (%u)", gs.events);
+        { struct le_seq_event ev[LS_MAX_EVENTS]; unsigned c = le_seq_events(gs.pattern, ev, LS_MAX_EVENTS), ons = 0, offs = 0; for (unsigned i = 0; i < c; i++) if (ev[i].note == 32 + 5) { if (ev[i].on) ons++; else offs++; } CHECK(ons == 1 && offs == 1, "one press and one release of the bass note (%u/%u)", ons, offs); }
+        le_seq_play(); tick(40); le_seq_status_get(&gs); CHECK(gs.state == LS_PLAY, "the edited pattern plays"); le_seq_stop(); tick(5);
+        turn(0, -1); tick(10); turn(0, 1); tick(5);
+        press_btn(11); tick(3); CHECK(page == PG_HOME, "SEQ again leaves GRID EDIT"); set_bank(0); }
       le_seq_set_click_vol(6); tick(3); }
     /* SAVE + reboot */
     press_btn(9); turn(2, 1); tick(80); shot("save"); CHECK(!unsaved, "SAVE page: SAVE wrote the flash");
