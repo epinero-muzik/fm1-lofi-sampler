@@ -139,6 +139,12 @@ int main(int argc, char **argv) {
         tick(40); turn(1, 1); tick(3); CHECK(le_seq_zone_notes(0) == z0, "nothing to redo after a zone undo"); press_btn(8); tick(3); }
       le_seq_clear(); tick(3); le_seq_select(keep_p); tick(3);
     }
+    { /* SETUP page: click volume */
+      press_btn(8); tick(3); for (int i = 0; i < 4; i++) press_btn(9); tick(3); CHECK(page == PG_SET, "SAVE four times reaches SETUP (page %d)", page);
+      unsigned v0 = le_seq_get_click_vol(); turn(2, 1); tick(3); CHECK(le_seq_get_click_vol() == v0 + 1 && v0 == 6, "SETUP KNOB1 raises the click volume (%u -> %u)", v0, le_seq_get_click_vol());
+      { uint8_t sb[4096]; unsigned n = le_seq_export(sb, sizeof sb); le_seq_set_click_vol(3); tick(3); CHECK(n > 0 && le_seq_import(sb, n) == 0 && le_seq_get_click_vol() == 7, "click volume survives save and load (%u)", le_seq_get_click_vol()); }
+      press_btn(9); tick(3); CHECK(page == PG_HOME, "SAVE a fifth time goes HOME (page %d)", page);
+      le_seq_set_click_vol(6); tick(3); }
     /* SAVE + reboot */
     press_btn(9); turn(2, 1); tick(80); shot("save"); CHECK(!unsaved, "SAVE page: SAVE wrote the flash");
     groove_screen_init(); ms += 4000; tick(6); { struct le_seq_status s2; tick(5); le_seq_status_get(&s2); (void)s2; }

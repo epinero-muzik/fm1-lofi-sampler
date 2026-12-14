@@ -108,6 +108,8 @@ void le_seq_set_beats(unsigned beats);  /* beats per bar 2..7 (the measure) */
 void le_seq_set_bpm(unsigned bpm);      /* 40..240 */
 void le_seq_set_quant(unsigned q);      /* 0 off, 1 = 1/8, 2 = 1/16, 3 = 1/32 */
 void le_seq_set_metro(unsigned on, unsigned countin);
+void le_seq_set_click_vol(unsigned v);   /* click and count-in loudness 0..10, 6 = the original level */
+unsigned le_seq_get_click_vol(void);
 void le_seq_set_free(unsigned on);       /* 1: REC from stop records a free first take (no click, starts with the first note); its length becomes the loop and sets the BPM */
 void le_seq_status_get(struct le_seq_status *st);
 unsigned le_seq_events(unsigned pattern, struct le_seq_event *out, unsigned max);   /* copy of a pattern for drawing */

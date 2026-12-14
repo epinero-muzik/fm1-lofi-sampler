@@ -58,7 +58,7 @@ static struct {
     volatile uint8_t state, pattern, quant, metro, countin, beats, bars[LS_PATTERNS]; volatile uint16_t bpm, count[LS_PATTERNS];
     sev_t ev[LS_PATTERNS][LS_MAX_EVENTS];
     uint32_t tick, abs, acc, loop_ticks, count_tick, step_q16, tpb; uint8_t pass_id; uint8_t undo_d[LS_PATTERNS], undo_n[LS_PATTERNS][LS_UNDO_MAX], undo_zc[LS_PATTERNS];   /* undo: the notes of an undone pass stay in the array just after the live ones (count) and are brought back by redo; undo_n = sizes of those passes, newest on top. abs: ticks since the transport started; every pattern plays at abs % its length, so patterns stay in step */
-    int8_t off_shift[256]; uint16_t on_tick[256]; uint8_t held[256]; uint8_t open_[256]; uint8_t freemode, armed; int click_pos; uint8_t click_accent;
+    int8_t off_shift[256]; uint16_t on_tick[256]; uint8_t held[256]; uint8_t open_[256]; uint8_t freemode, armed, clickvol; int click_pos; uint8_t click_accent;
     /* song mode: a chain of (pattern, repeats). song_on = PLAY from stop runs the chain; song_run = it is running now */
     uint8_t sg_pat[LS_SONG_MAX], sg_rep[LS_SONG_MAX]; volatile uint8_t song_len, song_on, song_run, song_pos, song_left;
 } q;
@@ -117,7 +117,7 @@ static void tables_init(void)
 void le_init(void)
 {
     memset(&g, 0, sizeof g); memset(&rec, 0, sizeof rec); rec.ps = -1; memset(&q, 0, sizeof q); memset(&ar, 0, sizeof ar); ar.rnd = 12345; ar.cur = -1; ch.slot = -1; ch.n = 0;
-    q.freemode = 1; q.bpm = 140; q.quant = 2; q.metro = 1; q.countin = 1; q.beats = 4; for (unsigned p = 0; p < LS_PATTERNS; p++) q.bars[p] = 2;
+    q.clickvol = 6; q.freemode = 1; q.bpm = 140; q.quant = 2; q.metro = 1; q.countin = 1; q.beats = 4; for (unsigned p = 0; p < LS_PATTERNS; p++) q.bars[p] = 2;
     g.scale = 4; g.scale_root = 0;                      /* C minor until a pack says otherwise */
     g.punch_speed_q16 = 65536; g.gate_g = 32768; seq_calc(); tables_init(); fx_defaults(); le_set_speed(0); le_set_bend(0); le_set_level(100); for (unsigned i = 0; i < 8; i++) g.bgain[i] = 100;
 }
@@ -310,7 +310,7 @@ static FM1_AUDIO_CODE int32_t hermite(int32_t y0, int32_t y1, int32_t y2, int32_
     return (int32_t)(r + y1);
 }
 /* ---------------- sequencer (runs in the audio interrupt, block accurate) ---------------- */
-enum { SC_PLAY = EV_SEQ, SC_STOP, SC_REC, SC_CLEAR, SC_UNDO, SC_SELECT, SC_BARS, SC_BPM, SC_QUANT, SC_METRO, SC_CLEARALL, SC_COPY, SC_BEATS, SC_FREEMODE, SC_REDO, SC_CLEARZONE };
+enum { SC_PLAY = EV_SEQ, SC_STOP, SC_REC, SC_CLEAR, SC_UNDO, SC_SELECT, SC_BARS, SC_BPM, SC_QUANT, SC_METRO, SC_CLEARALL, SC_COPY, SC_BEATS, SC_FREEMODE, SC_REDO, SC_CLEARZONE, SC_CLICKVOL };
 static FM1_AUDIO_CODE unsigned grid(void) { static FM1_AUDIO_DATA const uint8_t g_[4] = {1, 48, 24, 12}; return g_[q.quant & 3]; }
 static FM1_AUDIO_CODE void seq_calc(void)      /* in RAM: the song chain calls it from the audio interrupt at every pattern wrap, also while the flash is being written */
 {
@@ -424,6 +424,7 @@ static FM1_AUDIO_CODE void seq_cmd(const event_t *e)
     case SC_QUANT: q.quant = e->key; break;
     case SC_FREEMODE: q.freemode = e->key ? 1 : 0; break;
     case SC_METRO: q.metro = e->key; q.countin = e->vel; break;
+    case SC_CLICKVOL: q.clickvol = e->key > 10 ? 10 : e->key; break;
     default: break;
     }
 }
@@ -487,7 +488,7 @@ static FM1_AUDIO_CODE void seq_run(unsigned frames, int32_t *out)
             }
         }
         if (q.click_pos >= 0 && q.click_pos < 1800 && ((q.metro && q.state == LS_REC) || q.state == LS_COUNTIN)) {       /* metronome: 40 ms decaying square click */
-            int32_t env = (1800 - q.click_pos) * 2000 / 1800 * (q.click_accent ? 3 : 2), per = q.click_accent ? 22 : 33;
+            int32_t env = (1800 - q.click_pos) * 2000 / 1800 * (q.click_accent ? 3 : 2) * q.clickvol / 6, per = q.click_accent ? 22 : 33;
             int32_t v = ((q.click_pos / (per / 2)) & 1) ? env * 512 : -env * 512; out[2 * f] += v; out[2 * f + 1] += v; q.click_pos++;
         }
     }
@@ -515,6 +516,8 @@ void le_seq_set_bpm(unsigned bpm) { bpm = bpm < 40 ? 40 : bpm > 240 ? 240 : bpm;
 void le_seq_set_free(unsigned on) { seq_ev(SC_FREEMODE, on ? 1 : 0, 0); }
 void le_seq_set_quant(unsigned qn) { seq_ev(SC_QUANT, qn & 3, 0); }
 void le_seq_set_metro(unsigned on, unsigned ci) { seq_ev(SC_METRO, on ? 1 : 0, ci ? 1 : 0); }
+void le_seq_set_click_vol(unsigned v) { seq_ev(SC_CLICKVOL, (uint8_t)(v > 10 ? 10 : v), 0); }       /* click and count-in loudness, 0..10 (6 = as before) */
+unsigned le_seq_get_click_vol(void) { return q.clickvol; }
 void le_seq_status_get(struct le_seq_status *st)
 {
     st->state = q.state; st->pattern = q.pattern; st->bars = q.bars[q.pattern]; st->quant = q.quant; st->metro = q.metro; st->countin = q.countin; st->beats = q.beats; st->freemode = q.freemode; st->armed = q.armed;
@@ -668,7 +671,7 @@ unsigned le_seq_events(unsigned p, struct le_seq_event *out, unsigned max)
 unsigned le_seq_export(uint8_t *b, unsigned cap)
 {
     unsigned o = 0; if (cap < 16) return 0;
-    b[o++] = 'L'; b[o++] = 'F'; b[o++] = 'S'; b[o++] = '2'; b[o++] = (uint8_t)q.bpm; b[o++] = (uint8_t)(q.bpm >> 8); b[o++] = q.quant; b[o++] = q.metro; b[o++] = q.countin; b[o++] = q.beats;
+    b[o++] = 'L'; b[o++] = 'F'; b[o++] = 'S'; b[o++] = '2'; b[o++] = (uint8_t)q.bpm; b[o++] = (uint8_t)(q.bpm >> 8); b[o++] = q.quant; b[o++] = (uint8_t)(q.metro | (q.clickvol + 1) << 1); b[o++] = q.countin; b[o++] = q.beats;
     for (unsigned p = 0; p < LS_PATTERNS; p++) {
         unsigned n = q.count[p]; if (o + 3 + n * 5 > cap) n = (cap - o - 3) / 5;
         b[o++] = q.bars[p]; b[o++] = (uint8_t)n; b[o++] = (uint8_t)(n >> 8);
@@ -694,7 +697,7 @@ int le_seq_import(const uint8_t *b, unsigned n)
         for (unsigned i = 0; i < sg_len; i++) { sg_pat[i] = b[pos + 4 + 2 * i]; sg_rep[i] = b[pos + 5 + 2 * i]; if (sg_pat[i] >= LS_PATTERNS || sg_rep[i] < 1 || sg_rep[i] > 99) return -6; }
     }
     q.state = LS_STOP; q.song_run = 0; q.song_on = (uint8_t)sg_on; q.song_len = (uint8_t)sg_len; for (unsigned i = 0; i < sg_len; i++) { q.sg_pat[i] = sg_pat[i]; q.sg_rep[i] = sg_rep[i]; }
-    q.bpm = (uint16_t)(b[4] | b[5] << 8); q.quant = b[6] & 3; q.metro = b[7] & 1; q.countin = b[8] & 1; q.beats = b[9]; if (q.bpm < 40 || q.bpm > 240) q.bpm = 140;
+    q.bpm = (uint16_t)(b[4] | b[5] << 8); q.quant = b[6] & 3; q.metro = b[7] & 1; q.clickvol = (b[7] >> 1 & 15) ? (uint8_t)((b[7] >> 1 & 15) - 1) : 6; if (q.clickvol > 10) q.clickvol = 6; q.countin = b[8] & 1; q.beats = b[9]; if (q.bpm < 40 || q.bpm > 240) q.bpm = 140;
     pos = o;
     for (unsigned p = 0; p < LS_PATTERNS; p++) { q.bars[p] = bars[p]; q.count[p] = cnt[p]; q.undo_d[p] = 0; pos += 3; for (unsigned i = 0; i < cnt[p]; i++, pos += 5) { sev_t *e = &q.ev[p][i]; e->tick = (uint16_t)(b[pos] | b[pos + 1] << 8); e->note = b[pos + 2]; e->vel = b[pos + 3] & 127; e->on = b[pos + 3] >> 7; e->fresh = 0; e->pass = 0; } }
     q.pattern = 0; seq_calc(); return 0;
