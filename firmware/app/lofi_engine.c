@@ -39,6 +39,8 @@ typedef struct { int32_t low, band; } svf_t;
 #define RV_C3 1301
 #define RV_A0 225
 #define RV_A1 341
+#define RV_B0 263                /* right channel allpasses (the reverb is stereo: the right side takes the combs with alternating signs) */
+#define RV_B1 397
 #define DLY_N 15800             /* half rate mono: 0.72 s (was 22000 = 1 s; 6200 samples = 12 KB moved to the stutter) */
 static struct {
     volatile uint8_t bound, scale, scale_root; const uint8_t *pack; uint32_t bytes; lfp_info_t info;
@@ -49,8 +51,8 @@ static struct {
     int32_t punch_speed_q16; uint32_t mclk_acc, mclk;
     int32_t bus[FX_COUNT][BLK]; uint32_t fx_hot[FX_COUNT];
     uint16_t f_tab[128];
-    int16_t rv[RV_C0 + RV_C1 + RV_C2 + RV_C3 + RV_A0 + RV_A1]; uint16_t rv_i[6]; int32_t rv_lp[4];
-    int16_t dly[DLY_N]; uint32_t dly_w; int32_t dly_lp, dly_hold, dly_acc; uint8_t dly_phase;
+    int16_t rv[RV_C0 + RV_C1 + RV_C2 + RV_C3 + RV_A0 + RV_A1]; uint16_t rv_i[8]; int32_t rv_lp[4]; int16_t rvb[RV_B0 + RV_B1]; int32_t rv_r;
+    int16_t dly[DLY_N]; uint32_t dly_w; int32_t dly_lp, dly_hold, dly_holdr, dly_acc; uint8_t dly_phase;
     int32_t gate_g, cr_hold; uint32_t st_len, st_pos; uint8_t st_on, st_rec, st_ph; int16_t st_buf[2 * STUT_MAX]; uint32_t cr_ctr; svf_t flt, pf; int32_t pcr_hold; uint32_t pcr_ctr;
 } g;
 typedef struct { uint16_t tick; uint8_t note, vel, on, fresh, pass, pad; } sev_t;
@@ -65,7 +67,7 @@ static struct {
 static struct { uint8_t n, notes[8]; int pos, dirv; uint32_t acc, tick, rnd; int cur; int off_in; } ar;
 #define rec_data ((uint8_t *)g.dly)      /* the recording shares the delay line's 31.6 KB: RAM is tight (the Bluetooth/USB heap is what the statics leave), so the delay is silent while a take exists */
 _Static_assert(REC_SB_MAX * LOFI_SUPER_BYTES <= sizeof g.dly, "the take must fit the delay line");
-static FM1_AUDIO_CODE void dly_clear(void) { memset(g.dly, 0, sizeof g.dly); g.dly_w = 0; g.dly_lp = g.dly_hold = g.dly_acc = 0; }
+static FM1_AUDIO_CODE void dly_clear(void) { memset(g.dly, 0, sizeof g.dly); g.dly_w = 0; g.dly_lp = g.dly_hold = g.dly_holdr = g.dly_acc = 0; }
 /* 2^(i/48) in Q16 */
 static FM1_AUDIO_DATA const uint32_t pow48[48] = {
     65536,66471,67415,68370,69336,70313,71301,72300,73310,74332,75366,76412,77470,78541,79624,80719,
@@ -103,6 +105,8 @@ void le_zone_defaults(unsigned i)
 {
     le_zone_t *z = &g.zone[i]; memset(z, 0, sizeof *z);
     z->a = 0; z->d = 64; z->s = 127; z->r = 106;   /* release about 1 s */ z->lfo_rate = 40; z->vol = 100; z->rev = (g.info.slot[i].flags & 2) ? 1 : 0;
+    { const char *nm = g.info.slot[i].name; unsigned mel = g.info.slot[i].hi > g.info.slot[i].lo;      /* starting reverb send: a little on snares, claps, chops and melodic zones, none on kicks, hats a touch */
+      z->send[0] = mel ? 22 : (nm[0] == 'K' || nm[0] == 'k') ? 0 : (nm[0] == 'H' || nm[0] == 'h' || nm[0] == 'O' || nm[0] == 'o') ? 8 : 26; }
     z->oct = g.info.slot[i].hi > g.info.slot[i].lo ? -1 : 0;           /* a melodic zone starts one octave below the sample's pitch */
 }
 static void fx_defaults(void)
@@ -729,22 +733,25 @@ int le_seq_import(const uint8_t *b, unsigned n)
 static FM1_AUDIO_DATA const uint16_t rv_len[6] = {RV_C0, RV_C1, RV_C2, RV_C3, RV_A0, RV_A1};
 static FM1_AUDIO_CODE int32_t rv_tick(int32_t x16)       /* four damped combs and two allpasses (Freeverb in small): size = feedback, damp = lowpass in the feedback */
 {
-    int32_t fb = 24000 + g.fx[FX_REVERB][0] * 5800 / 127, damp = 3000 + g.fx[FX_REVERB][1] * 20000 / 127, in = x16 >> 2, sum = 0; uint32_t off = 0;
+    int32_t fb = 24000 + g.fx[FX_REVERB][0] * 5800 / 127, damp = 3000 + g.fx[FX_REVERB][1] * 20000 / 127, in = x16 >> 2, sum = 0; uint32_t off = 0; int32_t sr = 0;
     for (unsigned c = 0; c < 4; c++) {
         int16_t *b = g.rv + off; uint16_t i = g.rv_i[c]; int32_t y = b[i];
         g.rv_lp[c] = (int32_t)(((int64_t)g.rv_lp[c] * damp + (int64_t)y * (32768 - damp)) >> 15);
         b[i] = (int16_t)sat16(in + (int32_t)(((int64_t)g.rv_lp[c] * fb) >> 15));
-        if (++g.rv_i[c] >= rv_len[c]) g.rv_i[c] = 0; sum += y; off += rv_len[c];
+        if (++g.rv_i[c] >= rv_len[c]) g.rv_i[c] = 0; sum += y; sr += (c & 1) ? -y : y; off += rv_len[c];
     }
     for (unsigned a = 4; a < 6; a++) {
         int16_t *b = g.rv + off; uint16_t i = g.rv_i[a]; int32_t y = b[i], o = y - sum;
         b[i] = (int16_t)sat16(sum + (y >> 1)); if (++g.rv_i[a] >= rv_len[a]) g.rv_i[a] = 0; sum = o; off += rv_len[a];
     }
-    return sat16(sum);
+    for (unsigned a = 0; a < 2; a++) {      /* right side: its own two allpasses, different lengths */
+        int16_t *b = g.rvb + (a ? RV_B0 : 0); unsigned len = a ? RV_B1 : RV_B0; uint16_t i = g.rv_i[6 + a]; int32_t y = b[i], o = y - sr;
+        b[i] = (int16_t)sat16(sr + (y >> 1)); if (++g.rv_i[6 + a] >= len) g.rv_i[6 + a] = 0; sr = o; }
+    g.rv_r = sat16(sr); return sat16(sum);
 }
-static FM1_AUDIO_CODE int32_t dly_tick(int32_t x16, uint32_t n)    /* mono delay at half the sample rate: a lo-fi tape-ish echo */
+static FM1_AUDIO_CODE int32_t dly_tick(int32_t x16, uint32_t n)    /* delay at half the sample rate: a lo-fi tape-ish echo; the left echo comes at the set time, the right one a quarter earlier (stereo) */
 {
-    if (rec.have || rec.state) return 0;
+    if (rec.have || rec.state) { g.dly_holdr = 0; return 0; }
     g.dly_acc += x16; g.dly_phase ^= 1;
     if (g.dly_phase) return g.dly_hold;
     int32_t in = g.dly_acc >> 1; g.dly_acc = 0;
@@ -752,7 +759,7 @@ static FM1_AUDIO_CODE int32_t dly_tick(int32_t x16, uint32_t n)    /* mono delay
     int32_t fb = 4000 + g.fx[FX_DELAY][1] * 25000 / 127, alpha = 4000 + g.fx[FX_DELAY][2] * 28000 / 127, fv = (int32_t)(((int64_t)y * fb) >> 15);
     g.dly_lp += (int32_t)(((int64_t)(fv - g.dly_lp) * alpha) >> 15);
     g.dly[g.dly_w] = (int16_t)sat16(in + g.dly_lp); if (++g.dly_w >= DLY_N) g.dly_w = 0;
-    g.dly_hold = y; return y;
+    g.dly_hold = y; g.dly_holdr = g.dly[(g.dly_w + DLY_N - 1 - n * 3 / 4) % DLY_N]; return y;
 }
 static FM1_AUDIO_CODE int32_t crush_tick(int32_t x16, unsigned bits, unsigned rate, int32_t *hold, uint32_t *ctr)
 {
@@ -781,12 +788,12 @@ static FM1_AUDIO_CODE void fx_run(int32_t *out, unsigned frames)
     int32_t ret_rv = g.fx[FX_REVERB][2] * 3 / 2 + 1, ret_cr = g.fx[FX_CRUSH][2] + 1; unsigned bits = 2 + g.fx[FX_CRUSH][0] * 14 / 127, rate = 1 + g.fx[FX_CRUSH][1] * 31 / 127;
     int32_t ff = g.f_tab[g.fx[FX_FILTER][0] & 127], fq = 60000 - g.fx[FX_FILTER][1] * 54000 / 127; unsigned ft = g.fx[FX_FILTER][2] < 43 ? 0 : g.fx[FX_FILTER][2] < 86 ? 1 : 2;
     for (unsigned f = 0; f < frames; f++) {
-        int32_t w = 0;
-        if (g.fx_hot[FX_REVERB]) w += (rv_tick(sat16(g.bus[FX_REVERB][f] >> 8)) * ret_rv * 256) >> 7;
-        if (g.fx_hot[FX_DELAY]) w += dly_tick(sat16(g.bus[FX_DELAY][f] >> 8), dn) * 256;
-        if (g.fx_hot[FX_CRUSH]) w += (crush_tick(sat16(g.bus[FX_CRUSH][f] >> 8), bits, rate, &g.cr_hold, &g.cr_ctr) * ret_cr * 256) >> 7;
-        if (g.fx_hot[FX_FILTER]) w += svf_tick(&g.flt, sat16(g.bus[FX_FILTER][f] >> 8), ff, fq, ft) * 256;
-        out[2 * f] += w; out[2 * f + 1] += w;
+        int32_t w = 0, wr = 0;
+        if (g.fx_hot[FX_REVERB]) { w += (rv_tick(sat16(g.bus[FX_REVERB][f] >> 8)) * ret_rv * 256) >> 7; wr += (g.rv_r * ret_rv * 256) >> 7; }
+        if (g.fx_hot[FX_DELAY]) { w += dly_tick(sat16(g.bus[FX_DELAY][f] >> 8), dn) * 256; wr += g.dly_holdr * 256; }
+        if (g.fx_hot[FX_CRUSH]) { int32_t c = (crush_tick(sat16(g.bus[FX_CRUSH][f] >> 8), bits, rate, &g.cr_hold, &g.cr_ctr) * ret_cr * 256) >> 7; w += c; wr += c; }
+        if (g.fx_hot[FX_FILTER]) { int32_t v = svf_tick(&g.flt, sat16(g.bus[FX_FILTER][f] >> 8), ff, fq, ft) * 256; w += v; wr += v; }
+        out[2 * f] += w; out[2 * f + 1] += wr;
     }
 }
 static FM1_AUDIO_CODE void punch_master(int32_t *out, unsigned frames)
