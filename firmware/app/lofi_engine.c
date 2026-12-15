@@ -902,7 +902,7 @@ FM1_AUDIO_CODE void le_render(int32_t *out, unsigned frames)
  * superblocks) into RAM. le_rec_stop publishes the take as one more zone of the pack ("REC", 27 keys in a bank of its own) that plays, chops and loops like any
  * other. The take is not saved: it is gone at power off or when another pack is bound. */
 static inline uint64_t rec_pen(const int32_t s[8]) { int64_t a = 0; for (int i = 4; i < 8; i++) a += (int64_t)s[i] * s[i]; int64_t v = (a >> 18) - 0x8ff; return v > 0 ? (uint64_t)(v * v) : 0; }
-static void rec_encode(const int16_t *in, uint8_t *sb)        /* one superblock, the encoder of lofi_codec.h with its state kept between calls */
+static void rec_encode1(const int16_t *in, uint8_t *sb, unsigned gain)       /* one superblock, the encoder of lofi_codec.h with its state kept between calls */
 {
     int32_t *s = rec.es; unsigned prev = rec.eprev; memset(sb, 0, LOFI_SUPER_BYTES);
     for (int i = 0; i < 8; i++) { sb[2 * i] = (uint8_t)s[i]; sb[2 * i + 1] = (uint8_t)((uint16_t)s[i] >> 8); }
@@ -911,7 +911,7 @@ static void rec_encode(const int16_t *in, uint8_t *sb)        /* one superblock,
         for (unsigned k = 0; k < 16; k++) {
             unsigned sf = (k + prev) & 15; int32_t t[8]; memcpy(t, s, sizeof t); uint64_t rank = 0; uint8_t cc[LOFI_GROUP]; unsigned i;
             for (i = 0; i < LOFI_GROUP; i++) {
-                int32_t pcm = in[g2 * LOFI_GROUP + i], pr = lofi_predict(t); unsigned bq = 0; int32_t be = 0x7fffffff;
+                int32_t pcm = ((int32_t)in[g2 * LOFI_GROUP + i] * (int32_t)gain) >> 10, pr = lofi_predict(t); unsigned bq = 0; int32_t be = 0x7fffffff;
                 for (unsigned qq = 0; qq < 4; qq++) { int32_t e = pcm - lofi_sat(pr + lofi_dqt[sf * 4 + qq]); if (e < 0) e = -e; if (e < be) { be = e; bq = qq; } }
                 int32_t res = lofi_dqt[sf * 4 + bq], rc = lofi_sat(pr + res); int64_t er = pcm - rc; rank += (uint64_t)(er * er) + rec_pen(t);
                 if (rank > best) break; cc[i] = (uint8_t)bq; lofi_update(t, rc, res); }
@@ -920,6 +920,19 @@ static void rec_encode(const int16_t *in, uint8_t *sb)        /* one superblock,
         for (unsigned i = 0; i < LOFI_GROUP; i++) chunk[gi * 5 + (i >> 2)] |= (uint8_t)(bc[i] << (6 - 2 * (i & 3)));
     }
     rec.eprev = prev;
+}
+static void rec_encode(const int16_t *in, uint8_t *sb)
+{   /* near full scale input can make the LMS weights run away (decoded stream stuck at a DC level = static): decode what was just made and, if its error is bigger than
+       the signal, encode the block again from the start state and 3 % quieter, until it holds (every superblock is decoded on its own, so any seed is valid) */
+    unsigned gain = 1024;
+    for (int attempt = 0;; attempt++) {
+        rec_encode1(in, sb, gain);
+        int32_t st[8]; int16_t d[LOFI_GROUP]; uint64_t se = 0, ss = 0; lofi_seed(sb, st);
+        for (unsigned g2 = 0; g2 < 32; g2++) { lofi_decode_group(lofi_chunk(sb, g2 / 16), g2 % 16, st, d);
+            for (unsigned i = 0; i < LOFI_GROUP; i++) { int64_t x = in[g2 * LOFI_GROUP + i], e = x - d[i]; se += (uint64_t)(e * e); ss += (uint64_t)(x * x); } }
+        if (se <= ss || attempt >= 12) return;
+        static const int32_t init[8] = {0, 0, 0, 0, 0, 0, -8192, 16384};
+        memcpy(rec.es, init, sizeof init); rec.eprev = 0; gain = gain * 31 / 32; }
 }
 FM1_AUDIO_CODE void le_rec_feed(const int32_t *pcm, unsigned frames)
 {
