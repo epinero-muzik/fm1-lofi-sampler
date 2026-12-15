@@ -5,10 +5,13 @@ on:
   workflow_dispatch:
   push:
     branches: [chopbox-os, basecheck]
+    tags: ['chopbox-v*']
     paths: ['.github/workflows/build-fwsc.yml', 'firmware/**']
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -171,3 +174,24 @@ jobs:
         with:
           name: CHOPBOX-OS-fwsc
           path: firmware/build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc
+      # Tag pushes (chopbox-v*) publish a permanent GitHub Release with the
+      # firmware, the editor, the drum/bass pack and the guide PDF attached.
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/chopbox-v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $ver = $tag -replace '^chopbox-',''
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item firmware/build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc "dist/CHOPBOX-OS-$ver.fwsc"
+          Copy-Item releases/FM1-Lofi-Editor.html dist/FM1-Lofi-Editor.html
+          Copy-Item releases/EP-DRUMS-BASS2.lfp dist/EP-Drums-Bass-Kit.lfp
+          git fetch --depth 1 origin main
+          cmd /c "git cat-file blob origin/main:docs/Chopbox_OS_Guide.pdf > dist\Chopbox_OS_Guide.pdf"
+          Get-ChildItem dist | Format-Table Name,Length
+          $notes = ".github/release-notes/$tag.md"
+          $title = "CHOPBOX OS $ver - boom-bap sampler for the M-VAVE FM-1 (work in progress)"
+          gh release create $tag (Get-ChildItem dist).FullName --title $title --notes-file $notes --latest
+
