@@ -64,7 +64,7 @@ Prefer not to download the editor? Use it online: **[epinero-muzik.github.io/cho
 - **Takes are short:** a recording is about 6 seconds. Chop it, then **keep** it (REC IN → turn SELECT right) so it survives power-off.
 - **Uploading a new pack replaces the old one,** including takes you kept on the device. Back up first.
 - **Mutes are not saved.** Everything is unmuted after a power cycle.
-- **There's no export to a USB drive.** The FM-1's USB-C port works as a device, not a host. To get your music off it, record stems into your DAW over USB-C, or back up the project from the editor.
+- **CHOPBOX can't export to a USB drive yet.** To get your music out, record stems into your DAW over USB-C, or back up the project from the editor.
 - **The editor needs Chrome** (Web MIDI).
 
 ## 🛠️ Source
