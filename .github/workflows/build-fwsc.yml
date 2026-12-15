@@ -4,7 +4,7 @@ name: build-fwsc
 on:
   workflow_dispatch:
   push:
-    branches: [chopbox-os, basecheck]
+    branches: [chopbox-os, basecheck, 'release/chopbox-v*']
     tags: ['chopbox-v*']
     paths: ['.github/workflows/build-fwsc.yml', 'firmware/**']
 jobs:
@@ -174,15 +174,16 @@ jobs:
         with:
           name: CHOPBOX-OS-fwsc
           path: firmware/build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc
-      # Tag pushes (chopbox-v*) publish a permanent GitHub Release with the
-      # firmware, the editor, the drum/bass pack and the guide PDF attached.
+      # Pushing a branch named release/chopbox-vX.Y (or a tag chopbox-vX.Y)
+      # publishes a permanent GitHub Release with the firmware, the editor,
+      # the drum/bass pack and the guide PDF attached. GitHub creates the tag.
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/chopbox-v')
+        if: startsWith(github.ref, 'refs/tags/chopbox-v') || startsWith(github.ref, 'refs/heads/release/chopbox-v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:GITHUB_REF_NAME -replace '^release/',''
           $ver = $tag -replace '^chopbox-',''
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item firmware/build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc "dist/CHOPBOX-OS-$ver.fwsc"
@@ -193,5 +194,5 @@ jobs:
           Get-ChildItem dist | Format-Table Name,Length
           $notes = ".github/release-notes/$tag.md"
           $title = "CHOPBOX OS $ver - boom-bap sampler for the M-VAVE FM-1 (work in progress)"
-          gh release create $tag (Get-ChildItem dist).FullName --title $title --notes-file $notes --latest
+          gh release create $tag (Get-ChildItem dist).FullName --title $title --notes-file $notes --latest --target $env:GITHUB_SHA
 
