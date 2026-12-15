@@ -104,7 +104,7 @@ le_arp_t *le_arp(void) { return &g.arp; }
 void le_zone_defaults(unsigned i)
 {
     le_zone_t *z = &g.zone[i]; memset(z, 0, sizeof *z);
-    z->a = 0; z->d = 64; z->s = 127; z->r = 106;   /* release about 1 s */ z->lfo_rate = 40; z->vol = 100; z->rev = (g.info.slot[i].flags & 2) ? 1 : 0;
+    z->a = 0; z->d = 64; z->s = 127; z->r = (g.info.slot[i].flags & 4) ? 106 : 50;   /* release about 1 s; a note-on (gated) zone such as the bass stops within about 30 ms of the key release */ z->lfo_rate = 40; z->vol = 100; z->rev = (g.info.slot[i].flags & 2) ? 1 : 0;
     { const char *nm = g.info.slot[i].name; unsigned mel = g.info.slot[i].hi > g.info.slot[i].lo;      /* starting reverb send: a little on snares, claps, chops and melodic zones, none on kicks, hats a touch */
       z->send[0] = mel ? 22 : (nm[0] == 'K' || nm[0] == 'k') ? 0 : (nm[0] == 'H' || nm[0] == 'h' || nm[0] == 'O' || nm[0] == 'o') ? 8 : 26; }
     z->oct = g.info.slot[i].hi > g.info.slot[i].lo ? -1 : 0;           /* a melodic zone starts one octave below the sample's pitch */
