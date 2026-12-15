@@ -43,7 +43,7 @@ typedef struct { int32_t low, band; } svf_t;
 static struct {
     volatile uint8_t bound, scale, scale_root; const uint8_t *pack; uint32_t bytes; lfp_info_t info;
     event_t ev[64]; volatile uint8_t ev_w, ev_r;
-    volatile int32_t speed_q16, bend_q16, level_q8; uint8_t bgain[8], bmute; int speed_steps; volatile uint16_t punch;
+    volatile int32_t speed_q16, bend_q16, level_q8; uint8_t bgain[8], bmute; int16_t bspd[8]; int32_t bspd_q16[8]; int speed_steps; volatile uint16_t punch;
     voice_t v[LE_VOICES]; uint32_t age; int32_t last_pitch[LFP_SLOTS]; uint32_t last_valid; uint32_t zone_mask;
     le_zone_t zone[LFP_SLOTS]; uint8_t fx[FX_COUNT][4]; le_arp_t arp;
     int32_t punch_speed_q16; uint32_t mclk_acc, mclk;
@@ -87,6 +87,8 @@ static FM1_AUDIO_CODE int32_t sat16(int32_t x) { return x > 32767 ? 32767 : x < 
 static FM1_AUDIO_CODE void seq_calc(void);
 void le_set_speed(int s) { s = clampi(s, -192, 48); g.speed_steps = s; g.speed_q16 = (int32_t)exp2_q16(s); }
 int le_get_speed(void) { return g.speed_steps; }
+int le_bank_speed(unsigned bank) { return bank < 8 ? g.bspd[bank] : 0; }            /* the speed of one zone (OCT bank), 1/48 octave steps, on top of the live speed: slowing one zone leaves the others alone */
+void le_set_bank_speed(unsigned bank, int s) { if (bank < 8) { s = clampi(s, -192, 48); g.bspd[bank] = (int16_t)s; g.bspd_q16[bank] = (int32_t)exp2_q16(s); } }
 void le_set_bend(int x100) { g.bend_q16 = (int32_t)exp2_q16(x100 * 4 / 100); }   /* semitone = 4 steps of 1/48 */
 void le_set_level(unsigned l) { if (l > 127) l = 127; g.level_q8 = (int32_t)l * 2; }
 unsigned le_get_level(void) { return (unsigned)g.level_q8 / 2; }
@@ -121,7 +123,7 @@ void le_init(void)
     memset(&g, 0, sizeof g); memset(&rec, 0, sizeof rec); rec.ps = -1; memset(&q, 0, sizeof q); memset(&ar, 0, sizeof ar); ar.rnd = 12345; ar.cur = -1; ch.slot = -1; ch.n = 0;
     q.clickvol = 6; q.freemode = 1; q.bpm = 140; q.quant = 2; q.metro = 1; q.countin = 1; q.beats = 4; for (unsigned p = 0; p < LS_PATTERNS; p++) q.bars[p] = 2;
     g.scale = 4; g.scale_root = 0;                      /* C minor until a pack says otherwise */
-    g.punch_speed_q16 = 65536; g.gate_g = 32768; seq_calc(); tables_init(); fx_defaults(); le_set_speed(0); le_set_bend(0); le_set_level(100); for (unsigned i = 0; i < 8; i++) g.bgain[i] = 100;
+    g.punch_speed_q16 = 65536; g.gate_g = 32768; seq_calc(); tables_init(); fx_defaults(); le_set_speed(0); le_set_bend(0); le_set_level(100); for (unsigned i = 0; i < 8; i++) { g.bgain[i] = 100; le_set_bank_speed(i, 0); }
 }
 const lfp_info_t *le_info(void) { return g.bound ? &g.info : NULL; }
 static void ev_push(const event_t *e)
@@ -142,7 +144,7 @@ int le_bind(const uint8_t *pack, uint32_t bytes)
     if (lfp_parse(pack, bytes, &g.info)) return -1;
     rec.state = 0; rec.cstate = 0; rec.have = 0; dly_clear(); rec.ps = g.info.n_slots;       /* a new pack: the recording is gone, its slot is the next one */
     for (unsigned i = 0; i < LFP_SLOTS; i++) le_zone_defaults(i);
-    for (unsigned i = 0; i < 8; i++) g.bgain[i] = 100;
+    for (unsigned i = 0; i < 8; i++) { g.bgain[i] = 100; le_set_bank_speed(i, 0); }
     g.last_valid = 0; g.pack = pack; g.bytes = bytes; le_set_scale(g.info.scale, g.info.scale_root); g.bound = 1; return 0;
 }
 /* Scales. A zone that spans several keys follows the scale: its first key is the tonic (the sample's pitch moved to the scale root),
@@ -883,7 +885,7 @@ FM1_AUDIO_CODE void le_render(int32_t *out, unsigned frames)
     memset(g.bus, 0, sizeof g.bus);
     int64_t live = ((int64_t)g.speed_q16 * g.bend_q16) >> 16; live = (live * g.punch_speed_q16) >> 16;
     uint32_t mask = 0;
-    for (unsigned n = 0; n < LE_VOICES; n++) { voice_t *v = &g.v[n]; if (!v->active) continue; render_voice(v, frames, out, live); if (v->active) mask |= 1u << v->slot; }
+    for (unsigned n = 0; n < LE_VOICES; n++) { voice_t *v = &g.v[n]; if (!v->active) continue; render_voice(v, frames, out, (live * g.bspd_q16[(g.info.slot[v->slot].lo / 32) & 7]) >> 16); if (v->active) mask |= 1u << v->slot; }
     g.zone_mask = mask;
     fx_run(out, frames);
     punch_master(out, frames);
@@ -1015,6 +1017,7 @@ static unsigned settings_export(uint8_t *b, unsigned cap, unsigned n)
     for (unsigned f = 0; f < FX_COUNT; f++) for (unsigned k = 0; k < 4; k++) b[o++] = g.fx[f][k];
     b[o++] = g.arp.on; b[o++] = g.arp.rate; b[o++] = g.arp.dir; b[o++] = g.arp.range; b[o++] = g.arp.gate; b[o++] = (uint8_t)le_get_level(); b[o++] = g.scale; b[o++] = g.scale_root;
     if (o + 10 <= cap) { b[o++] = 'B'; b[o++] = 'V'; for (unsigned i = 0; i < 8; i++) b[o++] = g.bgain[i]; }      /* trailer: the volume of every zone */
+    if (o + 18 <= cap) { b[o++] = 'B'; b[o++] = 'S'; for (unsigned i = 0; i < 8; i++) { b[o++] = (uint8_t)((uint16_t)g.bspd[i]); b[o++] = (uint8_t)((uint16_t)g.bspd[i] >> 8); } }      /* trailer: the speed of every zone */
     if (ch.n && ch.slot < (int)n && o + 4 + 8u * ch.n <= cap) {                       /* trailer: 'C' 'H', slot, n, then start / end of every region; an older firmware ignores it */
         b[o++] = 'C'; b[o++] = 'H'; b[o++] = (uint8_t)ch.slot; b[o++] = ch.n;
         for (unsigned i = 0; i < ch.n; i++) { for (unsigned k = 0; k < 4; k++) b[o++] = (uint8_t)(ch.s[i] >> (8 * k)); for (unsigned k = 0; k < 4; k++) b[o++] = (uint8_t)(ch.e[i] >> (8 * k)); }
@@ -1040,8 +1043,9 @@ int le_settings_import(const uint8_t *b, unsigned len)
     for (unsigned f = 0; f < FX_COUNT; f++) for (unsigned k = 0; k < 4; k++) g.fx[f][k] = b[o++] & 127;
     g.arp.on = b[o++] & 1; g.arp.rate = b[o++] & 3; g.arp.dir = b[o++] & 3; g.arp.range = b[o] < 1 || b[o] > 4 ? 2 : b[o]; o++; g.arp.gate = b[o] < 5 || b[o] > 100 ? 60 : b[o]; o++;
     le_set_level(b[o++]); le_set_scale(b[o] > 7 ? 0 : b[o], b[o + 1] % 12); o += 2;
-    for (unsigned i = 0; i < 8; i++) g.bgain[i] = 100;
+    for (unsigned i = 0; i < 8; i++) { g.bgain[i] = 100; le_set_bank_speed(i, 0); }
     if (len >= o + 10 && b[o] == 'B' && b[o + 1] == 'V') { for (unsigned i = 0; i < 8; i++) g.bgain[i] = b[o + 2 + i] > 127 ? 100 : b[o + 2 + i]; o += 10; }
+    if (len >= o + 18 && b[o] == 'B' && b[o + 1] == 'S') { for (unsigned i = 0; i < 8; i++) le_set_bank_speed(i, (int16_t)(b[o + 2 + 2 * i] | (b[o + 3 + 2 * i] << 8))); o += 18; }
     ch.n = 0; ch.slot = -1;
     if (len >= o + 4 && b[o] == 'C' && b[o + 1] == 'H' && b[o + 2] < (unsigned)rec.ps && b[o + 3] >= 1 && b[o + 3] <= LE_CHOPS && len >= o + 4 + 8u * b[o + 3]) {     /* chop trailer; a bad one is dropped, the rest of the settings stand */
         const unsigned sl = b[o + 2], cn = b[o + 3]; const uint32_t frames = g.info.slot[sl].frames; uint32_t ss[LE_CHOPS], ee[LE_CHOPS]; unsigned ok = g.info.slot[sl].lo != g.info.slot[sl].hi && cn <= (unsigned)(g.info.slot[sl].hi - g.info.slot[sl].lo + 1), p = o + 4;

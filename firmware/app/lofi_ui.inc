@@ -347,7 +347,7 @@ static void page_tiles(unsigned pg, tile_t t[4])
     static const char *const metro[4] = {"OFF", "CLICK", "COUNT", "BOTH"};
     for (unsigned i = 0; i < 4; ++i) tile(&t[i], "", "", -1);
     switch (pg) {
-    case PG_HOME: { int s = le_get_speed(), a = s < 0 ? -s : s; n = 0; b[n++] = s < 0 ? '-' : '+'; n += (unsigned)fmt_int(b + n, a / 48); b[n++] = '.'; b[n++] = (char)('0' + (a % 48) * 10 / 48); n = put(b, n, " OCT");
+    case PG_HOME: { int s = (int)le_bank_speed(bank), a = s < 0 ? -s : s; n = 0; b[n++] = s < 0 ? '-' : '+'; n += (unsigned)fmt_int(b + n, a / 48); b[n++] = '.'; b[n++] = (char)('0' + (a % 48) * 10 / 48); n = put(b, n, " OCT");
         tile(&t[0], "SPEED", b, (s + 192) * 100 / 240); tile_int(&t[1], "ZONE VOL", (int)le_bank_gain(bank), 0, 127); { int m = melodic_slot(); if (m >= 0) tile_int(&t[2], "OCTAVE", le_zone((unsigned)m)->oct, -3, 3); else tile(&t[2], "OCTAVE", "KIT", -1); } tile_int(&t[3], "ZONE", bank + 1, 1, (int)nbanks() > 1 ? (int)nbanks() : 2); break; }
     case PG_ENV: { char u[12]; fmt_ms(u, ui_ms(z->a)); tile(&t[0], "ATTACK", u, z->a * 100 / 127); fmt_ms(u, ui_ms(z->d)); tile(&t[1], "DECAY", u, z->d * 100 / 127);
         n = (unsigned)fmt_int(u, z->s * 100 / 127); u[n++] = '%'; u[n] = 0; tile(&t[2], "SUSTAIN", u, z->s * 100 / 127); fmt_ms(u, ui_ms(z->r)); tile(&t[3], "RELEASE", u, z->r * 100 / 127); break; }
@@ -392,7 +392,7 @@ static void page_adjust(unsigned pg, unsigned k, int d, uint32_t now)
     struct le_seq_status st; le_seq_status_get(&st); const lfp_info_t *in = le_info(); le_zone_t *z = le_zone((unsigned)az); const lfp_slot_t *sl = in && (unsigned)az < in->n_slots ? &in->slot[az] : 0;
     int sgn = d > 0 ? 1 : -1; if (d > 2 || d < -2) d *= 2; unsaved = pg != PG_SAVE && pg != PG_SEQ && pg != PG_SONG && pg != PG_REC && pg != PG_SET && pg != PG_GRID ? 1 : unsaved;
     switch (pg) {
-    case PG_HOME: if (k == 0) le_set_speed(le_get_speed() + d * 2); else if (k == 1) le_set_bank_gain(bank, (unsigned)bump((int)le_bank_gain(bank), d, 0, 127)); else if (k == 2) { int m = melodic_slot(); if (m >= 0) { le_zone((unsigned)m)->oct = (int8_t)bump(le_zone((unsigned)m)->oct, sgn, -3, 3); unsaved = 1; } } else set_bank((int)bank + sgn); if (k <= 1) unsaved = 1; break;
+    case PG_HOME: if (k == 0) le_set_bank_speed(bank, le_bank_speed(bank) + d * 2); else if (k == 1) le_set_bank_gain(bank, (unsigned)bump((int)le_bank_gain(bank), d, 0, 127)); else if (k == 2) { int m = melodic_slot(); if (m >= 0) { le_zone((unsigned)m)->oct = (int8_t)bump(le_zone((unsigned)m)->oct, sgn, -3, 3); unsaved = 1; } } else set_bank((int)bank + sgn); if (k <= 1) unsaved = 1; break;
     case PG_ENV: { uint8_t *p = k == 0 ? &z->a : k == 1 ? &z->d : k == 2 ? &z->s : &z->r; *p = (uint8_t)bump(*p, d, 0, 127); break; }
     case PG_LFO: if (k == 0) z->lfo_rate = (uint8_t)bump(z->lfo_rate, d, 0, 127); else if (k == 1) z->lfo_depth = (uint8_t)bump(z->lfo_depth, d, 0, 127); else if (k == 2) z->lfo_shape = (uint8_t)bump(z->lfo_shape, sgn, 0, 3); else z->lfo_target = (uint8_t)bump(z->lfo_target, sgn, 0, 2); break;
     case PG_EDIT: if (!sl) break;

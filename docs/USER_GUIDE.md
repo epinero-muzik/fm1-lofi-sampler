@@ -49,7 +49,7 @@ The 27-key strip coloured by sample (muted samples are grey, held keys are tall 
 
 | Tile | Meaning |
 |---|---|
-| K1 SPEED | **live playback speed**, from -4 to +1 octave, applies to sounding voices at once |
+| K1 SPEED | **playback speed of the zone you are on**, from -4 to +1 octave, applies to its sounding voices at once; other zones are not touched (it is saved with SAVE). MIDI CC 20 still moves the speed of all zones together |
 | K2 LEVEL | master level of the sampler (0-127) |
 | K3 OCTAVE | base octave of the melodic sample of this zone (`KIT` in a kit zone) |
 | K4 ZONE | current zone (same as OCT- / OCT+) |

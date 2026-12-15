@@ -22,6 +22,8 @@ void le_note_off(unsigned note);
 void le_all_off(void);
 void le_set_speed(int steps48);        /* live speed, 1/48 octave steps, clamps to -192 (4 octaves down) .. +48 (1 up) */
 int le_get_speed(void);
+int le_bank_speed(unsigned bank);                  /* speed of one zone (OCT bank), same 1/48 octave steps; added to the live speed */
+void le_set_bank_speed(unsigned bank, int steps48);
 void le_set_bend(int semitones_x100);  /* pitch bend in 1/100 semitone */
 void le_set_level(unsigned level);     /* master 0..127 */
 unsigned le_get_level(void);
