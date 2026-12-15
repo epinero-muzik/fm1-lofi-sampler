@@ -13,6 +13,12 @@ A lo-fi sampler that runs **on the M-VAVE FM-1 itself**, plus a **web editor** (
 
 See [docs/STATUS.md](docs/STATUS.md) for the verification matrix, the open risks and the known limitations.
 
+## ⬇️ CHOPBOX OS by Epinero
+
+[![Download CHOPBOX OS](https://img.shields.io/github/v/release/epinero-muzik/fm1-lofi-sampler?label=Download%20CHOPBOX%20OS&style=for-the-badge&color=f5a623)](https://github.com/epinero-muzik/fm1-lofi-sampler/releases/latest)
+
+A boom-bap sampler workflow for the M-VAVE FM-1: chop, sequence, build songs. **[Get the latest release](https://github.com/epinero-muzik/fm1-lofi-sampler/releases/latest)** (firmware, editor, drum/bass pack and guide).
+
 **New here? Start with the [Chopbox OS workflow guide](docs/CHOPBOX_OS_GUIDE.md)**: 17 illustrated steps from flashing to backing up your song ([PDF version](docs/Chopbox_OS_Guide.pdf)).
 
 ## Screenshots

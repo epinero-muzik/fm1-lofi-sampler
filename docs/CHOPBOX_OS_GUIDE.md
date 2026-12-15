@@ -46,7 +46,7 @@ This guide walks through the whole workflow, from flashing the firmware to backi
 
 ![Connect the FM-1 to your computer](img/chopbox/01a-connect.jpg)
 
-1. Download the firmware file (`.fwsc`) from the project's **GitHub Actions** page.
+1. Download the firmware file (`CHOPBOX-OS-v0.1.fwsc`) from the **Releases** page: [github.com/epinero-muzik/fm1-lofi-sampler/releases/latest](https://github.com/epinero-muzik/fm1-lofi-sampler/releases/latest).
 2. Plug the FM-1 into your Windows computer with a USB-C cable.
 3. Hold the **REC** button while you switch the FM-1 on. This puts it in **Download Mode**.
 4. Open **M-Flasher**.
@@ -61,10 +61,10 @@ This guide walks through the whole workflow, from flashing the firmware to backi
 
 ![FM-1 Lofi Editor](img/chopbox/02-editor.jpg)
 
-1. Open the **FM-1 Lofi Editor** in **Chrome**. It only works in Chrome, because it needs Web MIDI.
+1. Open the **FM-1 Lofi Editor** in **Chrome**: download `FM1-Lofi-Editor.html` from the Releases page, or use it online at [epinero-muzik.github.io/chopbox-editor](https://epinero-muzik.github.io/chopbox-editor/FM1-Lofi-Editor.html). It only works in Chrome, because it needs Web MIDI.
 2. Plug the FM-1 into your computer over USB-C.
 3. Click **CONNECT**.
-4. Add your WAV files onto the keys, or import an `.lfp` pack.
+4. Add your WAV files onto the keys, or import an `.lfp` pack, such as `EP-Drums-Bass-Kit.lfp` from the Releases page.
 5. Click **UPLOAD** and wait for the bar to finish.
 
 > **Note:** Uploading replaces the old pack on the FM-1. It also removes any takes you added on the device.
