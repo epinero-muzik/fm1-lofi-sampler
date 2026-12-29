@@ -19,6 +19,8 @@ See [docs/STATUS.md](docs/STATUS.md) for the verification matrix, the open risks
 
 A boom-bap sampler workflow for the M-VAVE FM-1: chop, sequence, build songs. **[Get the latest release](https://github.com/epinero-muzik/fm1-lofi-sampler/releases/latest)** (firmware, editor, drum/bass pack and guide).
 
+Based on [fm1-lofi-sampler](https://github.com/ferluht/fm1-lofi-sampler) by ferluht (GPL-3.0). CHOPBOX OS workflow and changes by Epinero.
+
 **New here? Start with the [Chopbox OS workflow guide](docs/CHOPBOX_OS_GUIDE.md)**: 17 illustrated steps from flashing to backing up your song ([PDF version](docs/Chopbox_OS_Guide.pdf)).
 
 ## Screenshots
